@@ -1,5 +1,7 @@
 // Shared API client with JWT auth, AbortController timeout, 401 logout, and sanitized error tracking
-const BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
+import { API_BASE_URL } from '../config/apiBase.js';
+
+const BASE = API_BASE_URL;
 const DEFAULT_TIMEOUT_MS = 30000;
 
 let lastApiError = null;
