@@ -7,4 +7,5 @@ import java.util.Optional;
 public interface CardioCustomExerciseRepository extends JpaRepository<CardioCustomExercise,Long> {
     List<CardioCustomExercise> findByUserEmailAndDeletedFalseOrderByNameAsc(String email);
     Optional<CardioCustomExercise> findByIdAndUserEmailAndDeletedFalse(Long id,String email);
+    Optional<CardioCustomExercise> findFirstByUserEmailAndNameIgnoreCaseOrderByIdDesc(String email,String name);
 }

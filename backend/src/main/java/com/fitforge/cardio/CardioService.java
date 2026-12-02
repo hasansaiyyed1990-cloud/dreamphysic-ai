@@ -48,7 +48,10 @@ import java.util.Set;
         if(!ACTIVITIES.contains(activity))throw new IllegalArgumentException("Unsupported cardio activity type");
         String source=c.source()==null?"MANUAL":c.source().trim().toUpperCase(Locale.ROOT);
         if(!SOURCES.contains(source))throw new IllegalArgumentException("Unsupported cardio data source");
-        if(c.externalActivityId()!=null&&!c.externalActivityId().isBlank()&&repo.existsByUserEmailAndSourceAndExternalActivityId(email,source,c.externalActivityId()))throw new IllegalArgumentException("This external activity has already been imported");
+        if(c.externalActivityId()!=null&&!c.externalActivityId().isBlank()){
+            var existing=repo.findByUserEmailAndSourceAndExternalActivityId(email,source,c.externalActivityId());
+            if(existing.isPresent())return dto(existing.get());
+        }
         CardioSession entity=new CardioSession(email,new CardioDtos.Create(c.distanceKm(),c.durationMinutes(),c.caloriesBurned(),c.staminaScore(),c.sessionDate(),activity,c.notes(),source,c.externalActivityId(),c.averageHeartRate(),c.maximumHeartRate(),c.elevationGainM(),c.cadence(),c.routePolyline(),c.lapSplitsJson()));
         if(c.caloriesBurned()==null){
             var weight=weights.findTopByUserEmailOrderByDateDesc(email);

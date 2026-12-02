@@ -80,7 +80,10 @@ public class NutritionModuleService {
  }
 
  @Transactional public NutritionModuleDtos.Food customFood(String email,NutritionModuleDtos.CustomFoodInput i){
-  var f=foods.save(new IndianFoodItem(i.name().trim(),i.calories(),i.proteinG(),i.carbsG(),i.fatG(),i.fiberG(),i.defaultUnit(),prep(i.preparationType()),i.servingGrams(),uid(email),true,writeMicros(i.micros())));
+  Long owner=uid(email);String name=i.name().trim();
+  var f=foods.findFirstByUserIdAndNameIgnoreCase(owner,name).orElseGet(()->new IndianFoodItem(name,i.calories(),i.proteinG(),i.carbsG(),i.fatG(),i.fiberG(),i.defaultUnit(),prep(i.preparationType()),i.servingGrams(),owner,true,writeMicros(i.micros())));
+  f.update(name,i.calories(),i.proteinG(),i.carbsG(),i.fatG(),i.fiberG(),i.defaultUnit(),prep(i.preparationType()),i.servingGrams(),writeMicros(i.micros()));
+  f=foods.save(f);
   return foodDto(f);
  }
 
@@ -204,7 +207,9 @@ public class NutritionModuleService {
   Long id=uid(email);
   double[] t=favoriteTotals(i.items());
   String json=write(i.items());
-  var f=favorites.save(new FavoriteMeal(email,id,i.mealName(),json,(int)Math.round(t[0]),t[1],t[2],t[3],t[4],null));
+  var f=favorites.findByUserIdAndNameIgnoreCase(id,i.mealName().trim()).orElseGet(()->new FavoriteMeal(email,id,i.mealName(),json,(int)Math.round(t[0]),t[1],t[2],t[3],t[4],null));
+  f.update(id,i.mealName().trim(),json,(int)Math.round(t[0]),t[1],t[2],t[3],t[4],null);
+  f=favorites.save(f);
   return favoriteDto(f);
  }
 

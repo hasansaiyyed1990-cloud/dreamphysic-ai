@@ -7,6 +7,8 @@ import org.springframework.data.domain.Pageable;
 import java.util.List;
 
 public interface WorkoutSetRepository extends JpaRepository<WorkoutSet,Long>{
+    @Query("select s from WorkoutSet s where s.userEmail=:email and s.session.id=:sessionId and lower(s.exerciseName)=lower(:exercise) and s.setNumber=:setNumber")
+    java.util.Optional<WorkoutSet> findForSessionExerciseSet(@Param("email") String email,@Param("sessionId") Long sessionId,@Param("exercise") String exercise,@Param("setNumber") int setNumber);
     @Query("select s from WorkoutSet s where s.userEmail=:email and lower(s.exerciseName)=lower(:exercise) and s.workoutDate=(select max(x.workoutDate) from WorkoutSet x where x.userEmail=:email and lower(x.exerciseName)=lower(:exercise)) order by s.setNumber")
     List<WorkoutSet> lastSets(@Param("email") String email,@Param("exercise") String exercise);
     @Query("select s from WorkoutSet s where s.userEmail=:email and lower(s.exerciseName)=lower(:exercise) and lower(coalesce(s.equipment,''))=lower(:equipment) and s.workoutDate=(select max(x.workoutDate) from WorkoutSet x where x.userEmail=:email and lower(x.exerciseName)=lower(:exercise) and lower(coalesce(x.equipment,''))=lower(:equipment)) order by s.setNumber")

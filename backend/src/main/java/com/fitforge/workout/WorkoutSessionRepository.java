@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Optional;
 import java.time.LocalDateTime;
 public interface WorkoutSessionRepository extends JpaRepository<WorkoutSession,Long>{
+    java.util.Optional<WorkoutSession> findFirstByUserEmailAndNameIgnoreCaseAndSessionDate(String email,String name,java.time.LocalDateTime sessionDate);
     @EntityGraph(attributePaths="sets")
     List<WorkoutSession> findByUserEmailOrderBySessionDateDesc(String email);
 

@@ -23,7 +23,8 @@ public class AccountDeletionService {
 
     private static final List<String> USER_ID_SCOPED_ENTITIES = List.of(
             "FoodDiaryEntry", "IndianFoodItem", "FatLossMission", "DailyCalorieBalance",
-            "DeadlineChange", "HydrationFiberLog", "GroceryList", "NutritionReminderPref"
+            "DeadlineChange", "HydrationFiberLog", "GroceryList", "NutritionReminderPref",
+            "DailyTrackingDay", "CreatineLog", "TrackingTargets"
     );
 
     private final EntityManager em;

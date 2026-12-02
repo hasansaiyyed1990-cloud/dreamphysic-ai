@@ -104,16 +104,45 @@ public class ApiExceptionHandler {
     }
 
     private static String constraintDetail(Throwable ex, String causeMessage) {
+        String constraintName = "";
         for (Throwable current = ex; current != null; current = current.getCause()) {
             if (current instanceof org.hibernate.exception.ConstraintViolationException violation
                     && violation.getConstraintName() != null && !violation.getConstraintName().isBlank()) {
-                return "constraint " + violation.getConstraintName();
+                constraintName = violation.getConstraintName().trim();
+                break;
             }
         }
-        if (causeMessage.isBlank()) return "";
-        String detail = causeMessage.replaceAll("\\s+", " ").strip();
-        if (detail.length() > 180) detail = detail.substring(0, 180);
-        return detail;
+        // The driver message names the constraint, table and column; key values are stripped below.
+        String driverDetail = "";
+        for (Throwable current = ex; current != null; current = current.getCause()) {
+            if (current instanceof java.sql.SQLException sql && sql.getMessage() != null && !sql.getMessage().isBlank()) {
+                driverDetail = sql.getMessage();
+                break;
+            }
+        }
+        if (driverDetail.isBlank()) driverDetail = causeMessage;
+        String detail = tidy(driverDetail);
+
+        StringBuilder message = new StringBuilder();
+        if (!constraintName.isBlank()) message.append("constraint ").append(constraintName);
+        if (!detail.isBlank()) {
+            if (message.length() > 0) message.append(" - ");
+            message.append(detail);
+        }
+        String value = message.toString();
+        return value.length() > 240 ? value.substring(0, 240) : value;
+    }
+
+    /** Keeps the constraint/table/column part of a driver error and never echoes conflicting values. */
+    private static String tidy(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String value = raw.replaceAll("\\s+", " ").strip();
+        int detailAt = value.indexOf("Detail: ");
+        if (detailAt >= 0) value = value.substring(detailAt + 8).strip();
+        else if (value.startsWith("ERROR: ")) value = value.substring(7).strip();
+        // "Key (user_email)=(someone@example.com) already exists." -> "Key (user_email) already exists."
+        value = value.replaceAll("(\\([^)]*\\))\\s*=\\s*\\([^)]*\\)", "$1");
+        return value.strip();
     }
 
     @ExceptionHandler(org.hibernate.exception.DataException.class)

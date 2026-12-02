@@ -160,22 +160,105 @@ class ProductionCriticalScenariosTest {
     }
 
     @Test
-    void repeatedWorkoutSetAndMealPostsAreNotBlockedByDuplicateTimer() throws Exception {
+    void repeatedLibraryCustomSectionSetAndMealPostsDoNotReturn409() throws Exception {
+        String libraryBody = """
+                {"name":"Integration Library Exercise","muscleGroup":"Triceps","equipment":"Cable","setup":"Stand tall","brace":"Brace","execution":"Press down","commonMistakes":"Do not swing"}
+                """;
+        JsonNode library1 = postJson(token, "/api/workouts/library", libraryBody);
+        JsonNode library2 = postJson(token, "/api/workouts/library", libraryBody);
+        assertThat(library2.path("id").asLong()).isEqualTo(library1.path("id").asLong());
+
+        String customBody = """
+                {"name":"Integration Custom Triceps","muscleGroup":"Triceps","subMuscle":"Lateral Head","equipment":"Cable","primaryMuscles":["Triceps"],"secondaryMuscles":[],"trackingType":"WEIGHT_REPS","notes":"test"}
+                """;
+        JsonNode custom1 = postJson(token, "/api/workouts/custom-exercises", customBody);
+        JsonNode custom2 = postJson(token, "/api/workouts/custom-exercises", customBody);
+        assertThat(custom2.path("id").asLong()).isEqualTo(custom1.path("id").asLong());
+
+        JsonNode section1 = postJson(token, "/api/workouts/sections", "{\"name\":\"Integration Triceps\"}");
+        JsonNode section2 = postJson(token, "/api/workouts/sections", "{\"name\":\"Integration Triceps\"}");
+        assertThat(section2.path("id").asLong()).isEqualTo(section1.path("id").asLong());
+        String sectionExercise = "{\"exerciseName\":\"Integration Library Exercise\",\"equipment\":\"Cable\",\"muscleGroup\":\"Triceps\"}";
+        String sectionResponse1 = mvc.perform(bearer(post("/api/workouts/sections/" + section1.path("id").asLong() + "/exercises"), token)
+                        .contentType(MediaType.APPLICATION_JSON).content(sectionExercise))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String sectionResponse2 = mvc.perform(bearer(post("/api/workouts/sections/" + section1.path("id").asLong() + "/exercises"), token)
+                        .contentType(MediaType.APPLICATION_JSON).content(sectionExercise))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(mapper.readTree(sectionResponse1).path("data").path("exercises").size()).isEqualTo(1);
+        assertThat(mapper.readTree(sectionResponse2).path("data").path("exercises").size()).isEqualTo(1);
+
         JsonNode workout = postJson(token, "/api/workouts", """
                 {"name":"Idempotency session","sessionDate":"%s"}
                 """.formatted(LocalDateTime.now(IST)));
         long workoutId = workout.path("id").asLong();
         String set = "{\"exerciseName\":\"Squat\",\"setNumber\":1,\"reps\":8,\"weightKg\":30,\"restSeconds\":90}";
-        mvc.perform(bearer(post("/api/workouts/" + workoutId + "/sets"), token).contentType(MediaType.APPLICATION_JSON).content(set))
-                .andExpect(status().isOk());
-        mvc.perform(bearer(post("/api/workouts/" + workoutId + "/sets"), token).contentType(MediaType.APPLICATION_JSON).content(set))
-                .andExpect(status().isOk());
+        String setResponse1 = mvc.perform(bearer(post("/api/workouts/" + workoutId + "/sets"), token).contentType(MediaType.APPLICATION_JSON).content(set))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String setResponse2 = mvc.perform(bearer(post("/api/workouts/" + workoutId + "/sets"), token).contentType(MediaType.APPLICATION_JSON).content(set))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(mapper.readTree(setResponse2).path("data").path("id").asLong())
+                .isEqualTo(mapper.readTree(setResponse1).path("data").path("id").asLong());
 
         String meal = mealJson(LocalDate.now(IST), 300);
         mvc.perform(bearer(post("/api/nutrition/diary"), token).contentType(MediaType.APPLICATION_JSON).content(meal))
                 .andExpect(status().isOk());
         mvc.perform(bearer(post("/api/nutrition/diary"), token).contentType(MediaType.APPLICATION_JSON).content(meal))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void unifiedTrackingSyncsDietProteinWithoutDuplicatesAndSnapshotsTargets() throws Exception {
+        LocalDate today = LocalDate.now(IST);
+        LocalDate yesterday = today.minusDays(1);
+
+        JsonNode initial = getJson(token, "/api/tracking/days/" + today);
+        assertThat(initial.path("waterMl").asInt()).isZero();
+        assertThat(initial.path("proteinConsumedG").asDouble()).isZero();
+        assertThat(initial.path("waterTargetMl").asInt()).isPositive();
+        assertThat(initial.path("creatineTaken").asBoolean()).isFalse();
+
+        // Diet meals feed protein automatically, and reading the tracker never creates a second diet row.
+        postJson(token, "/api/nutrition/diary", mealJson(today, 300));
+        JsonNode afterMeal = getJson(token, "/api/tracking/days/" + today);
+        assertThat(afterMeal.path("proteinFromDietG").asDouble()).isEqualTo(30.0);
+        assertThat(afterMeal.path("proteinManualG").asDouble()).isZero();
+        assertThat(afterMeal.path("proteinConsumedG").asDouble()).isEqualTo(30.0);
+        assertThat(diary.findByUserIdAndEntryDateOrderByLoggedAtAsc(user.getId(), today)).hasSize(1);
+
+        // Manual protein is stored separately instead of duplicating the synced diet figure.
+        JsonNode manual = putJson(token, "/api/tracking/days/" + today + "/protein", "{\"proteinG\":20}");
+        assertThat(manual.path("proteinFromDietG").asDouble()).isEqualTo(30.0);
+        assertThat(manual.path("proteinManualG").asDouble()).isEqualTo(20.0);
+        assertThat(manual.path("proteinConsumedG").asDouble()).isEqualTo(50.0);
+        assertThat(diary.findByUserIdAndEntryDateOrderByLoggedAtAsc(user.getId(), today)).hasSize(1);
+
+        // Water accepts an absolute value and an increment, clamped at zero.
+        assertThat(putJson(token, "/api/tracking/days/" + today + "/water", "{\"waterMl\":500}").path("waterMl").asInt()).isEqualTo(500);
+        assertThat(postJson(token, "/api/tracking/days/" + today + "/water", "{\"deltaMl\":250}").path("waterMl").asInt()).isEqualTo(750);
+        assertThat(postJson(token, "/api/tracking/days/" + today + "/water", "{\"deltaMl\":-5000}").path("waterMl").asInt()).isZero();
+
+        // Creatine keeps its own daily history, independent from the water row.
+        putJson(token, "/api/tracking/days/" + yesterday + "/creatine", "{\"taken\":true,\"doseG\":5}");
+        putJson(token, "/api/tracking/days/" + today + "/creatine", "{\"taken\":true}");
+        JsonNode creatineHistory = getJson(token, "/api/tracking/creatine?from=" + yesterday + "&to=" + today);
+        assertThat(creatineHistory.size()).isEqualTo(2);
+        assertThat(creatineHistory.get(0).path("doseG").asDouble()).isEqualTo(5.0);
+        assertThat(creatineHistory.get(1).path("taken").asBoolean()).isTrue();
+        assertThat(creatineHistory.get(1).path("doseG").asDouble()).isEqualTo(3.0);
+
+        // Changing targets snapshots them on today without rewriting yesterday's frozen goal.
+        putJson(token, "/api/tracking/days/" + yesterday + "/water", "{\"waterMl\":300}");
+        int frozenWaterTarget = getJson(token, "/api/tracking/days/" + yesterday).path("targets").path("waterTargetMl").asInt();
+        putJson(token, "/api/tracking/targets", "{\"waterTargetMl\":3200,\"proteinTargetG\":150,\"creatineTargetG\":5}");
+        assertThat(getJson(token, "/api/tracking/days/" + yesterday).path("targets").path("waterTargetMl").asInt())
+                .isEqualTo(frozenWaterTarget);
+        JsonNode todayTargets = getJson(token, "/api/tracking/days/" + today).path("targets");
+        assertThat(todayTargets.path("waterTargetMl").asInt()).isEqualTo(3200);
+        assertThat(todayTargets.path("proteinTargetG").asDouble()).isEqualTo(150.0);
+
+        JsonNode history = getJson(token, "/api/tracking/days?from=" + yesterday + "&to=" + today);
+        assertThat(history.path("days").size()).isEqualTo(2);
     }
 
     @Test
@@ -257,6 +340,19 @@ class ProductionCriticalScenariosTest {
     private AppUser newUser() {
         String otherEmail = "owner-" + UUID.randomUUID() + "@example.test";
         return users.saveAndFlush(new AppUser("Owner", otherEmail, encoder.encode("SafeTestPass123")));
+    }
+
+    private JsonNode putJson(String bearer, String path, String body) throws Exception {
+        String response = mvc.perform(put(path).header("Authorization", "Bearer " + bearer)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return mapper.readTree(response).path("data");
+    }
+
+    private JsonNode getJson(String bearer, String path) throws Exception {
+        String response = mvc.perform(get(path).header("Authorization", "Bearer " + bearer))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        return mapper.readTree(response).path("data");
     }
 
     private JsonNode postJson(String bearer, String path, String body) throws Exception {
