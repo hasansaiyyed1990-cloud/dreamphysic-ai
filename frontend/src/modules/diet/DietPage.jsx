@@ -91,6 +91,9 @@ export default function DietPage() {
   const [targets, setTargets] = useState(null);
   const [micros, setMicros] = useState([]);
   const [hydration, setHydration] = useState(null);
+  const [track, setTrack] = useState(null); // unified tracker: water + protein + creatine
+  const [trackDraft, setTrackDraft] = useState(null); // inline target editor
+  const [proteinInput, setProteinInput] = useState('');
   const [mission, setMission] = useState(null);
   const [favorites, setFavorites] = useState([]);
   const [analytics, setAnalytics] = useState(null);
@@ -138,7 +141,7 @@ export default function DietPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [d, c, t, m, h, f, ms] = await Promise.allSettled([
+    const [d, c, t, m, h, f, ms, tr] = await Promise.allSettled([
       api(`/nutrition/diary/${date}`),
       api('/nutrition/categories'),
       api('/nutrition/targets'),
@@ -146,6 +149,7 @@ export default function DietPage() {
       api(`/nutrition/hydration/${date}`),
       api('/nutrition/favorites'),
       api('/nutrition/mission'),
+      api(`/tracking/days/${date}`),
     ]);
     if (d.status === 'fulfilled') setDiary(d.value);
     if (c.status === 'fulfilled') setCategories(Array.isArray(c.value) ? c.value : []);
@@ -154,6 +158,8 @@ export default function DietPage() {
     if (h.status === 'fulfilled') setHydration(h.value);
     if (f.status === 'fulfilled') setFavorites(Array.isArray(f.value) ? f.value : []);
     if (ms.status === 'fulfilled') setMission(ms.value);
+    // Tracker backend purana ho to card chhup jaata hai; baaki diet screen par asar nahi.
+    if (tr.status === 'fulfilled') setTrack(tr.value); else setTrack(null);
     const failed = [d, c, t].find(r => r.status === 'rejected');
     if (failed) setError(failed.reason?.message || 'Diet data could not load');
     setLoading(false);
@@ -466,11 +472,63 @@ export default function DietPage() {
     });
   }
 
-  async function addWater(ml) {
-    const next = Math.max(0, water + ml);
+  async function trackWater(deltaMl) {
     await run(async () => {
-      const saved = await api(`/nutrition/hydration/${date}`, { method: 'POST', body: { waterMl: next, waterGoalMl: Math.round(waterT), fiberTargetG: fiberT } });
-      setHydration(saved);
+      try {
+        const saved = await api(`/tracking/days/${date}/water`, { method: 'POST', body: { deltaMl } });
+        setTrack(saved);
+        // Wahi number baaki screens (Autopilot/Home) par bhi dikhe, isliye hydration sync rakhte hain.
+        try {
+          const hyd = await api(`/nutrition/hydration/${date}`, {
+            method: 'POST',
+            body: { waterMl: saved.waterMl, waterGoalMl: Number(saved.waterTargetMl) || Math.round(waterT), fiberTargetG: fiberT },
+          });
+          setHydration(hyd);
+        } catch { /* tracker value authoritative hai */ }
+      } catch (e) { setError(e.message); }
+    });
+  }
+
+  async function setManualProtein() {
+    const grams = Number(proteinInput);
+    if (!proteinInput.trim() || !Number.isFinite(grams) || grams < 0) { setError('Protein grams valid number me daalein'); return; }
+    await run(async () => {
+      try {
+        const saved = await api(`/tracking/days/${date}/protein`, { method: 'PUT', body: { proteinG: grams } });
+        setTrack(saved);
+        setProteinInput('');
+      } catch (e) { setError(e.message); }
+    });
+  }
+
+  async function toggleCreatine() {
+    if (!track) return;
+    await run(async () => {
+      try {
+        const saved = await api(`/tracking/days/${date}/creatine`, {
+          method: 'PUT',
+          body: { taken: !track.creatineTaken, doseG: Number(track.creatineDoseG) || Number(track.creatineTargetG) || 3 },
+        });
+        setTrack(saved);
+      } catch (e) { setError(e.message); }
+    });
+  }
+
+  async function saveTrackTargets() {
+    const draft = trackDraft || {};
+    await run(async () => {
+      try {
+        await api('/tracking/targets', {
+          method: 'PUT',
+          body: {
+            waterTargetMl: Math.round(Number(draft.waterTargetMl) || 0),
+            proteinTargetG: Number(draft.proteinTargetG) || 0,
+            creatineTargetG: Number(draft.creatineTargetG) || 0,
+          },
+        });
+        setTrack(await api(`/tracking/days/${date}`));
+        setTrackDraft(null);
+      } catch (e) { setError(e.message); }
     });
   }
 
@@ -618,18 +676,6 @@ export default function DietPage() {
               <ProgressRow label="Sodium" value={Number(diary?.sodiumMg || 0)} target={Number(targets?.sodiumMgMax || 2300)} unit="mg" inverse />
             </div>
 
-            <div className="flex items-center gap-2 mt-3 pt-3 border-t border-white/5">
-              <Droplets size={16} className="text-teal" />
-              <div className="flex-1">
-                <p className="text-white text-xs font-semibold">Water · {fmt(water)} / {fmt(waterT)} ml</p>
-                <div className="h-1.5 rounded-full bg-white/5 mt-1 overflow-hidden">
-                  <div className="h-full bg-teal rounded-full" style={{ width: `${Math.min(100, (water / (waterT || 1)) * 100)}%` }} />
-                </div>
-              </div>
-              <button onClick={() => addWater(250)} className="px-2 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[11px]">+250</button>
-              <button onClick={() => addWater(500)} className="px-2 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[11px]">+500</button>
-            </div>
-
             <div className="grid grid-cols-3 gap-2 mt-3">
               <div className="text-center">
                 <p className="text-teal tab-num text-lg font-bold">{mealsDone}/{categories.length || 0}</p>
@@ -645,6 +691,90 @@ export default function DietPage() {
               </div>
             </div>
           </GlassCard>
+
+          {track && (
+            <GlassCard accent="teal">
+              <div className="flex items-center justify-between">
+                <p className="text-white text-sm font-semibold">Daily track</p>
+                <button
+                  onClick={() => setTrackDraft(trackDraft ? null : {
+                    waterTargetMl: Math.round(Number(track.targets?.waterTargetMl ?? track.waterTargetMl) || 0),
+                    proteinTargetG: Number(track.targets?.proteinTargetG ?? track.proteinTargetG) || 0,
+                    creatineTargetG: Number(track.targets?.creatineTargetG ?? track.creatineTargetG) || 0,
+                  })}
+                  className="px-2 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[10px]"
+                >
+                  {trackDraft ? 'Close' : 'Targets'}
+                </button>
+              </div>
+
+              {trackDraft && (
+                <div className="mt-2 space-y-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    {[['waterTargetMl', 'Water ml'], ['proteinTargetG', 'Protein g'], ['creatineTargetG', 'Creatine g']].map(([key, label]) => (
+                      <label key={key} className="block">
+                        <span className="text-muted text-[10px]">{label}</span>
+                        <input
+                          type="number" inputMode="decimal" min="0"
+                          value={trackDraft[key] ?? ''}
+                          onChange={e => setTrackDraft(d => ({ ...d, [key]: e.target.value }))}
+                          className="w-full mt-0.5 bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-white text-xs outline-none"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <button onClick={saveTrackTargets} disabled={busy} className="w-full py-1.5 rounded-lg bg-teal/15 border border-teal/30 text-teal text-[11px] disabled:opacity-50">Save targets</button>
+                  <p className="text-muted text-[10px]">Naya target sirf aaj se lagta hai — purane din apna target snapshot rakhte hain.</p>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 mt-3">
+                <Droplets size={16} className="text-teal" />
+                <div className="flex-1">
+                  <p className="text-white text-xs font-semibold">Water · <span className="tab-num">{fmt(track.waterMl)} / {fmt(track.waterTargetMl)} ml</span></p>
+                  <div className="h-1.5 rounded-full bg-white/5 mt-1 overflow-hidden">
+                    <div className="h-full bg-teal rounded-full" style={{ width: `${Math.min(100, Number(track.waterPercent) || 0)}%` }} />
+                  </div>
+                </div>
+                <button onClick={() => trackWater(-250)} disabled={busy} aria-label="Water -250 ml" className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 text-white/70 text-[11px] disabled:opacity-50">−</button>
+                <button onClick={() => trackWater(250)} disabled={busy} className="px-2 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[11px] disabled:opacity-50">+250</button>
+                <button onClick={() => trackWater(500)} disabled={busy} className="px-2 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[11px] disabled:opacity-50">+500</button>
+              </div>
+
+              <div className="mt-3 pt-3 border-t border-white/5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <p className="text-white text-xs font-semibold">Protein · <span className="tab-num">{fmt(track.proteinConsumedG, 1)} / {fmt(track.proteinTargetG)} g</span></p>
+                  <p className="text-muted text-[10px] text-right">Diet {fmt(track.proteinFromDietG, 1)} g · Manual {fmt(track.proteinManualG, 1)} g</p>
+                </div>
+                <div className="h-1.5 rounded-full bg-white/5 mt-1 overflow-hidden">
+                  <div className="h-full bg-teal rounded-full" style={{ width: `${Number(track.proteinTargetG) > 0 ? Math.min(100, (Number(track.proteinConsumedG) / Number(track.proteinTargetG)) * 100) : 0}%` }} />
+                </div>
+                <div className="flex items-center gap-2 mt-2">
+                  <input
+                    type="number" inputMode="decimal" min="0" value={proteinInput}
+                    onChange={e => setProteinInput(e.target.value)}
+                    placeholder="Diet ke bahar protein (g)"
+                    className="flex-1 bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-white text-[11px] outline-none"
+                  />
+                  <button onClick={setManualProtein} disabled={busy} className="px-2.5 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[11px] disabled:opacity-50">Set</button>
+                </div>
+                <p className="text-muted text-[10px] mt-1">Diet me log kiya khana apne aap count hota hai — yahan sirf shake ya supplement ka protein add karo.</p>
+              </div>
+
+              <div className="flex items-center gap-2 mt-3 pt-3 border-t border-white/5">
+                <div className="flex-1">
+                  <p className="text-white text-xs font-semibold">Creatine · {track.creatineTaken ? `Logged (${fmt(track.creatineDoseG, 1)} g)` : 'Not logged'}</p>
+                  <p className="text-muted text-[10px]">Daily target {fmt(track.creatineTargetG, 1)} g · har din ki apni history</p>
+                </div>
+                <button
+                  onClick={toggleCreatine} disabled={busy}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] border disabled:opacity-50 ${track.creatineTaken ? 'bg-white/5 border-white/10 text-white/70' : 'bg-teal/10 border-teal/20 text-teal'}`}
+                >
+                  {track.creatineTaken ? 'Undo' : `Log ${fmt(track.creatineTargetG, 1)} g`}
+                </button>
+              </div>
+            </GlassCard>
+          )}
 
           <div className="flex gap-2">
             <GhostButton onClick={() => setCategoriesOpen(true)} className="flex-1 text-xs py-2 flex items-center justify-center gap-1"><ListPlus size={13} /> Meals</GhostButton>
