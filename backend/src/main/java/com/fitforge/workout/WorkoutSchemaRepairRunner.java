@@ -82,7 +82,13 @@ public class WorkoutSchemaRepairRunner implements ApplicationRunner {
             Map.entry("weekly_plan_days", Set.of("day_of_week,user_email"))
     );
 
-    private static final Set<String> ALWAYS_KEEP_NOT_NULL = Set.of("id", "user_id", "user_email");
+    /**
+     * Only columns every current entity writes are protected here. Legacy {@code user_id} columns were
+     * kept NOT NULL before, which made writes fail on tables whose entities now own rows by
+     * {@code user_email} (e.g. {@code workout_sessions.user_id} stayed null -> 409 on every workout).
+     * Tables whose entities really do write {@code user_id} list it in {@link #REQUIRED_ENTITY_COLUMNS}.
+     */
+    private static final Set<String> ALWAYS_KEEP_NOT_NULL = Set.of("id", "user_email");
 
     private static final Map<String, Set<String>> REQUIRED_ENTITY_COLUMNS = Map.ofEntries(
             Map.entry("workout_sessions", Set.of("id", "user_email", "name", "session_date")),

@@ -108,8 +108,13 @@ public class ApiExceptionHandler {
         for (Throwable current = ex; current != null; current = current.getCause()) {
             if (current instanceof org.hibernate.exception.ConstraintViolationException violation
                     && violation.getConstraintName() != null && !violation.getConstraintName().isBlank()) {
-                constraintName = violation.getConstraintName().trim();
-                break;
+                // Hibernate sometimes echoes the driver phrase (`user_id" of relation "workout_sessions`)
+                // instead of a name; only a plain identifier is reported as the constraint.
+                String name = violation.getConstraintName().trim();
+                if (name.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+                    constraintName = name;
+                    break;
+                }
             }
         }
         // The driver message names the constraint, table and column; key values are stripped below.
@@ -137,9 +142,14 @@ public class ApiExceptionHandler {
     private static String tidy(String raw) {
         if (raw == null || raw.isBlank()) return "";
         String value = raw.replaceAll("\\s+", " ").strip();
+        if (value.startsWith("ERROR: ")) value = value.substring(7).strip();
         int detailAt = value.indexOf("Detail: ");
-        if (detailAt >= 0) value = value.substring(detailAt + 8).strip();
-        else if (value.startsWith("ERROR: ")) value = value.substring(7).strip();
+        if (detailAt > 0) {
+            String detail = value.substring(detailAt + 8).strip();
+            // "Failing row contains (…)" only repeats row values (including the user's email), so the
+            // cause part before it is kept instead. "Key (col)=(value) …" names the key and is kept.
+            value = detail.startsWith("Key (") ? detail : value.substring(0, detailAt).strip();
+        }
         // "Key (user_email)=(someone@example.com) already exists." -> "Key (user_email) already exists."
         value = value.replaceAll("(\\([^)]*\\))\\s*=\\s*\\([^)]*\\)", "$1");
         return value.strip();
