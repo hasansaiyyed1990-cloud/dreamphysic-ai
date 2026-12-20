@@ -1,5 +1,7 @@
 import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import { AuthProvider, useAuth } from './shared/AuthContext.jsx';
+import { runBackHandlers } from './shared/backButton.js';
 import { BottomNav } from './shared/BottomNav.jsx';
 import { AppHeader } from './shared/AppHeader.jsx';
 import { HamburgerDrawer } from './shared/HamburgerDrawer.jsx';
@@ -42,6 +44,9 @@ function AppShell() {
   const [streak, setStreak] = useState(0);
   const [online, setOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
 
+  const drawerOpenRef = useRef(false);
+  drawerOpenRef.current = drawerOpen;
+
   function navigateTab(nextTab) {
     if (!nextTab || nextTab === tab) return;
     tabHistory.current.push(tab);
@@ -53,6 +58,9 @@ function AppShell() {
     // Keep a same-page sentinel so the first Back at Home does not leave the app.
     window.history.pushState({ dreamPhysicBase: true }, '', window.location.href);
     const handleBack = () => {
+      // Close an open modal/drawer first, then go to the previous tab.
+      if (runBackHandlers()) return;
+      if (drawerOpenRef.current) { setDrawerOpen(false); return; }
       const previousTab = tabHistory.current.pop();
       if (previousTab) {
         setTab(previousTab);
@@ -61,7 +69,24 @@ function AppShell() {
       window.history.pushState({ dreamPhysicBase: true }, '', window.location.href);
     };
     window.addEventListener('popstate', handleBack);
-    return () => window.removeEventListener('popstate', handleBack);
+    let capacitorSub = null;
+    if (CapacitorApp?.addListener) {
+      CapacitorApp.addListener('backButton', () => {
+        if (runBackHandlers()) return;
+        if (drawerOpenRef.current) { setDrawerOpen(false); return; }
+        const previousTab = tabHistory.current.pop();
+        if (previousTab) { setTab(previousTab); return; }
+        if (!window.location.pathname.startsWith('/') || window.history.length <= 1) {
+          CapacitorApp.minimizeApp?.().catch(() => {});
+        } else {
+          window.history.back();
+        }
+      }).then((sub) => { capacitorSub = sub; }).catch(() => {});
+    }
+    return () => {
+      window.removeEventListener('popstate', handleBack);
+      capacitorSub?.remove?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -154,7 +179,7 @@ function AppShell() {
         onNavigate={navigateTab}
       />
 
-      <div className="content-safe overflow-auto">
+      <div className="content-safe">
         <ErrorBoundary>
           <ModuleSuspense>{renderTab()}</ModuleSuspense>
         </ErrorBoundary>

@@ -21,4 +21,6 @@ public final class AiDtos {
     public record DailyVerdict(LocalDate date,double consumedCalories,double calorieBudget,double proteinG,double proteinTargetG,double fiberG,double fiberTargetG,double waterMl,double waterGoalMl,String verdict,String tomorrowTip){}
     public record ActivityRequest(@NotBlank String recoveryStatus,@NotBlank String dailyActivityLevel,LocalDate date){}
     public record ActivitySuggestion(int extraActivityKcal,String suggestedActivity,boolean optional,boolean normalWorkoutUnchanged,String reason,String aiNote){}
+    public record MachineExercise(String name,String muscleGroup,String subMuscle,String equipment,String setupTip,String trackingType){}
+    public record MachineScanResult(boolean recognized,String message,String machineName,List<String> muscles,List<MachineExercise> exercises){}
 }

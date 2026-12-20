@@ -6,7 +6,8 @@ import {
 } from 'lucide-react';
 import { api, apiUpload } from '../../shared/api.js';
 import { GlassCard, TealButton, GhostButton, Spinner, ErrorMsg, Badge, Chip, CircularProgress, ContentEmptyState } from '../../shared/ui.jsx';
-import { getLocalIstDateString } from '../../shared/date.js';
+import { getLocalDateStr, getLocalIstDateString } from '../../shared/date.js';
+import { registerBackHandler } from '../../shared/backButton.js';
 
 const TABS = [
   ['today', 'Today · Aaj'],
@@ -43,7 +44,7 @@ const fmt = (n, digits = 0) => {
   return digits ? v.toFixed(digits).replace(/\.0$/, '') : String(Math.round(v));
 };
 // Local date math: toISOString() UTC me convert karta hai, jisse IST me din ek-ek skip ho jaata tha.
-const toIsoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const toIsoDate = (d) => getLocalDateStr(d);
 const shiftDate = (iso, days) => {
   const d = new Date(`${iso}T00:00:00`);
   d.setDate(d.getDate() + days);
@@ -131,13 +132,28 @@ export default function DietPage() {
     return () => { document.body.style.overflow = prev; };
   }, [sheetOpen]);
 
+  // Android hardware Back closes the top-most sheet/dialog first.
+  useEffect(() => registerBackHandler(() => {
+    if (dialog) { const onCancel = dialog.onCancel; setDialog(null); if (typeof onCancel === 'function') onCancel(); return true; }
+    if (foodEdit) { setFoodEdit(null); return true; }
+    if (addFor) { setAddFor(null); return true; }
+    if (categoriesOpen) { setCategoriesOpen(false); return true; }
+    if (targetsOpen) { setTargetsOpen(false); return true; }
+    return false;
+  }), [dialog, foodEdit, addFor, categoriesOpen, targetsOpen]);
+
   // Scan
-  const scanRef = useRef(null);
+  const scanRef = useRef(null); // camera
+  const galleryRef = useRef(null); // already-clicked photo
   const [scanLoading, setScanLoading] = useState(false);
   const [scanNote, setScanNote] = useState('');
   const [scan, setScan] = useState(null);
   const [scanItems, setScanItems] = useState([]);
   const [scanCategory, setScanCategory] = useState('');
+  const [scanPreview, setScanPreview] = useState('');
+
+  // The captured photo's object URL lives only as long as that scan (previous one is released).
+  useEffect(() => () => { if (scanPreview) URL.revokeObjectURL(scanPreview); }, [scanPreview]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -533,21 +549,44 @@ export default function DietPage() {
   }
 
   async function runScan(file) {
-    const form = new FormData();
-    form.append('image', file);
+    if (!file) return;
     setScanLoading(true);
     setScan(null);
+    setScanItems([]);
     setError('');
+    try { setScanPreview(URL.createObjectURL(file)); } catch { setScanPreview(''); }
     try {
       const res = await apiUpload('/ai/meal-scan/upload', { file, timeoutMs: 60000, fields: scanNote.trim() ? { prompt: scanNote.trim() } : undefined });
       setScan(res);
       const items = (res.items || []).map(it => ({ ...it, grams: Number(it.quantityG) || 100, include: true }));
       setScanItems(items);
+      // A valid but empty result would otherwise look like a silent success.
+      if (!items.length) setError('AI ko plate par koi item nahi mila — dobara try karo ya note me likho ki kya khana hai.');
     } catch (e) {
-      setError(`${e.message} — Camera scan ke liye AI key configured honi chahiye.`);
+      setError(e.message);
     } finally {
       setScanLoading(false);
     }
+  }
+
+  // What this plate adds up to right now, with your portion edits applied — before anything is saved.
+  const scanTotals = useMemo(() => scanItems.filter(i => i.include && Number(i.grams) > 0).reduce((t, i) => {
+    const base = Number(i.quantityG) || Number(i.grams) || 100;
+    const f = base > 0 ? Number(i.grams) / base : 1;
+    return {
+      items: t.items + 1,
+      calories: t.calories + Number(i.calories || 0) * f,
+      proteinG: t.proteinG + Number(i.proteinG || 0) * f,
+      carbsG: t.carbsG + Number(i.carbsG || 0) * f,
+      fatG: t.fatG + Number(i.fatG || 0) * f,
+    };
+  }, { items: 0, calories: 0, proteinG: 0, carbsG: 0, fatG: 0 }), [scanItems]);
+
+  // Add-food sheet se seedha scan: jo meal khul rahi thi, wahi scan ka default meal rahegi.
+  function openScanFor(category) {
+    if (category) setScanCategory(category);
+    setAddFor(null);
+    setTab('scan');
   }
 
   async function confirmScan() {
@@ -573,6 +612,7 @@ export default function DietPage() {
       }
       setScan(null);
       setScanItems([]);
+      setScanPreview('');
       setTab('today');
       await load();
     });
@@ -613,9 +653,14 @@ export default function DietPage() {
           <h1 className="text-2xl font-bold text-white flex items-center gap-2"><Utensils size={22} className="text-teal" /> Diet</h1>
           <p className="text-muted text-[11px]">Khana, macros aur micronutrients — sab yahin</p>
         </div>
-        <button onClick={() => { setTargetDraft({ ...targets, micros: targets?.micros || {} }); setTargetsOpen(true); }} className="px-2.5 py-1.5 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[11px] flex items-center gap-1">
-          <Settings2 size={12} /> Targets
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button onClick={() => setTab('scan')} aria-label="Scan a meal photo" className="px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-white/80 text-[11px] flex items-center gap-1">
+            <Camera size={12} /> Scan
+          </button>
+          <button onClick={() => { setTargetDraft({ ...targets, micros: targets?.micros || {} }); setTargetsOpen(true); }} className="px-2.5 py-1.5 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[11px] flex items-center gap-1">
+            <Settings2 size={12} /> Targets
+          </button>
+        </div>
       </div>
 
       <div className="flex items-center gap-2">
@@ -937,7 +982,7 @@ export default function DietPage() {
           <GlassCard accent="teal">
             <p className="text-white text-sm font-semibold flex items-center gap-2"><Camera size={15} className="text-teal" /> AI Meal Scan</p>
             <p className="text-muted text-[11px] mt-1">
-              Photo se AI alag-alag food items nikalega. Quantity photo se exact nahi hoti — isliye save se pehle grams confirm karo. Hidden oil/ghee AI guess karta hai, isliye values estimate hain.
+              Thali ki photo lo — AI har dish ka naam, quantity (g), calories aur protein nikalega. Quantity photo se exact nahi hoti, isliye save se pehle grams confirm karo. Hidden oil/ghee AI guess karta hai, isliye values estimate hain.
             </p>
             <input
               ref={scanRef}
@@ -947,11 +992,29 @@ export default function DietPage() {
               className="hidden"
               onChange={e => { const f = e.target.files?.[0]; if (f) runScan(f); e.target.value = ''; }}
             />
+            <input
+              ref={galleryRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={e => { const f = e.target.files?.[0]; if (f) runScan(f); e.target.value = ''; }}
+            />
             <div className="flex gap-2 mt-3">
-              <TealButton onClick={() => scanRef.current?.click()} disabled={scanLoading} className="flex-1 text-xs py-2">
-                {scanLoading ? <><Spinner size={12} /> Analysing…</> : 'Photo lo / upload karo'}
+              <TealButton onClick={() => scanRef.current?.click()} disabled={scanLoading} className="flex-1 text-xs py-2 flex items-center justify-center gap-1">
+                {scanLoading ? <><Spinner size={12} /> Analysing…</> : <><Camera size={13} /> Camera</>}
               </TealButton>
+              <GhostButton onClick={() => galleryRef.current?.click()} disabled={scanLoading} className="text-xs py-2 px-3 flex items-center gap-1">
+                Gallery
+              </GhostButton>
             </div>
+            {(scanPreview || scan) && (
+              <div className="flex items-center gap-2 mt-2">
+                {scanPreview && <img src={scanPreview} alt="Meal being analysed" className="w-12 h-12 rounded-lg object-cover border border-white/10" />}
+                <button onClick={() => (scanRef.current || galleryRef.current)?.click()} className="text-teal text-[11px] font-semibold">
+                  Dobara scan karo
+                </button>
+              </div>
+            )}
             <input
               value={scanNote}
               onChange={e => setScanNote(e.target.value)}
@@ -970,6 +1033,16 @@ export default function DietPage() {
               </div>
               {scan.description && <p className="text-muted text-[11px] mt-1">{scan.description}</p>}
               <p className="text-[10px] text-orange-300/80 mt-1">{scan.uncertaintyNote || 'Portion estimates need your confirmation.'}</p>
+
+              <div className="mt-2 grid grid-cols-4 gap-1.5">
+                {[['kcal', fmt(scanTotals.calories)], ['P g', fmt(scanTotals.proteinG, 1)], ['C g', fmt(scanTotals.carbsG, 1)], ['F g', fmt(scanTotals.fatG, 1)]].map(([label, value]) => (
+                  <div key={label} className="text-center py-1 rounded-lg bg-teal/10 border border-teal/20">
+                    <p className="text-teal tab-num text-xs font-bold">{value}</p>
+                    <p className="text-muted text-[9px]">{label}</p>
+                  </div>
+                ))}
+              </div>
+              <p className="text-muted text-[10px] mt-1">{scanTotals.items} of {scanItems.length} items selected · grams badloge to totals apne aap badlenge</p>
 
               <div className="mt-2 space-y-2">
                 {scanItems.map((item, i) => (
@@ -1018,8 +1091,8 @@ export default function DietPage() {
               </div>
 
               <div className="flex gap-2 mt-2">
-                <TealButton onClick={confirmScan} disabled={busy} className="flex-1 text-xs py-2"><Check size={12} /> Confirm & save</TealButton>
-                <GhostButton onClick={() => { setScan(null); setScanItems([]); }} className="text-xs py-2 px-3">Discard</GhostButton>
+                <TealButton onClick={confirmScan} disabled={busy || !scanTotals.items} className="flex-1 text-xs py-2"><Check size={12} /> Save {scanTotals.items || ''} to diary</TealButton>
+                <GhostButton onClick={() => { setScan(null); setScanItems([]); setScanPreview(''); }} className="text-xs py-2 px-3">Discard</GhostButton>
               </div>
             </GlassCard>
           )}
@@ -1044,6 +1117,13 @@ export default function DietPage() {
                 <Chip key={k} label={l} active={addTab === k} onClick={() => setAddTab(k)} />
               ))}
             </div>
+
+            <button
+              onClick={() => openScanFor(addFor)}
+              className="w-full px-3 py-2 rounded-xl border border-teal/25 bg-teal/10 text-teal text-xs font-semibold flex items-center justify-center gap-2"
+            >
+              <Camera size={13} /> Photo se add karo · AI meal scan
+            </button>
 
             {addTab === 'search' && (
               <>

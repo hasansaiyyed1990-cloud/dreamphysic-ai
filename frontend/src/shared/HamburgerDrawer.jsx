@@ -91,6 +91,8 @@ export const HamburgerDrawer = memo(({ open, onClose, activeTab, onNavigate }) =
       <aside
         className="relative z-10 w-72 max-w-[82vw] h-full flex flex-col justify-between p-5 overflow-y-auto"
         style={{
+          paddingTop: 'calc(20px + env(safe-area-inset-top, 0px))',
+          paddingBottom: 'calc(20px + env(safe-area-inset-bottom, 0px))',
           background: '#0b101d',
           borderRight: '1px solid rgba(255,255,255,0.08)',
         }}

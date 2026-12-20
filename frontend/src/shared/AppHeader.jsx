@@ -19,10 +19,11 @@ export const AppHeader = memo(({ activeTab, onOpenDrawer, streak = 0, online = t
 
   return (
     <header
-      className="sticky top-0 z-40 px-4 pt-3 pb-2.5"
+      className="sticky top-0 z-40 px-4 pb-2.5"
       style={{
-        background: 'rgba(5, 7, 12, 0.94)',
-        borderBottom: '1px solid rgba(255,255,255,0.06)',
+        paddingTop: 'max(12px, env(safe-area-inset-top, 12px))',
+        background: '#05070c',
+        borderBottom: '1px solid rgba(255,255,255,0.08)',
       }}
     >
       <div className="flex items-center justify-between gap-2">

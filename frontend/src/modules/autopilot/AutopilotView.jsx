@@ -252,7 +252,7 @@ export default function AutopilotView({ onNavigate }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-2 pt-1">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
           {[
             { label: 'HRV', val: plan?.hrv != null ? `${plan.hrv} ms` : 'Not logged' },
             { label: 'Energy', val: plan?.energy != null ? `${plan.energy}/10` : 'Not logged' },

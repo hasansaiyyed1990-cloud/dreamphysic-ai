@@ -59,7 +59,7 @@ public class ApiExceptionHandler {
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     ResponseEntity<ApiResponse<Void>> uploadTooLarge() {
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
-                .body(ApiResponse.error("Upload exceeds the 10 MB limit"));
+                .body(ApiResponse.error("Upload exceeds the 25 MB limit"));
     }
 
     @ExceptionHandler(org.springframework.web.client.ResourceAccessException.class)
@@ -99,7 +99,7 @@ public class ApiExceptionHandler {
         String detail = constraintDetail(ex, causeMessage);
         String message = detail.isBlank()
                 ? "Data conflict (database did not provide a constraint or field detail)"
-                : "Data conflict: " + detail;
+                : detail;
         return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiResponse.error(message));
     }
 

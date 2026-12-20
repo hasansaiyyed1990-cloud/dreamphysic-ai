@@ -29,7 +29,7 @@ import java.util.List;
 
 @Configuration
 public class SecurityConfig {
-    @Value("${app.cors.allowed-origins:http://localhost:5173,capacitor://localhost,http://localhost,https://localhost}")
+    @Value("${app.cors.allowed-origins:https://localhost,http://localhost,capacitor://localhost,ionic://localhost,http://localhost:5173,http://127.0.0.1:5173,https://*.up.railway.app}")
     private String allowedOrigins;
     private final JwtAuthFilter jwtAuthFilter;
     private final UserDetailsService userDetailsService;
@@ -69,7 +69,7 @@ public class SecurityConfig {
         c.setAllowedOrigins(all.stream().filter(x -> !x.contains("*")).toList());
         c.setAllowedOriginPatterns(all.stream().filter(x -> x.contains("*")).toList());
         c.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        c.setAllowedHeaders(List.of("*"));
+        c.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With", "*"));
         c.setExposedHeaders(List.of("Authorization"));
         c.setMaxAge(3600L);
         // Auth is a bearer token header, not cookies, so credentials are not needed (and a wildcard origin with credentials would be unsafe).

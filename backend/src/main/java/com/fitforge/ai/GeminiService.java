@@ -27,15 +27,16 @@ public class GeminiService {
 
     private final RestClient client;
     private final ObjectMapper mapper;
-    private final String key, baseUrl, model, fallbackModel;
+    private final String key, baseUrl, model, visionModel, fallbackModel;
     private final FitnessKnowledgeService knowledge;
 
     public GeminiService(RestClient.Builder builder, ObjectMapper mapper, FitnessKnowledgeService knowledge,
                          @Value("${app.gemini.api-key:}") String key,
                          @Value("${app.gemini.base-url:https://generativelanguage.googleapis.com/v1beta}") String baseUrl,
                          @Value("${app.gemini.model:gemini-3.5-flash}") String model,
+                         @Value("${app.gemini.vision-model:gemini-3.5-flash-lite}") String visionModel,
                          @Value("${app.gemini.fallback-model:gemini-flash-lite-latest}") String fallbackModel,
-                         @Value("${app.gemini.timeout-ms:30000}") long timeoutMs) {
+                         @Value("${app.gemini.timeout-ms:45000}") long timeoutMs) {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(5));
         requestFactory.setReadTimeout(Duration.ofMillis(Math.max(5000, timeoutMs)));
@@ -48,6 +49,7 @@ public class GeminiService {
         this.knowledge = knowledge;
         this.baseUrl = baseUrl;
         this.model = model;
+        this.visionModel = visionModel;
         this.fallbackModel = fallbackModel;
     }
 
@@ -66,7 +68,7 @@ public class GeminiService {
     public JsonNode scanCardioScreenshot(byte[] imageBytes, String mimeType) {
         String instruction = "Read this cardio workout screenshot. Return only JSON with keys isCardioScreenshot(boolean), confidence(high|medium|low), sourceApp, activityType (RUNNING|SWIMMING|CYCLING|HIIT|WALKING|INDOOR_JOGGING|OTHER), sessionDate(YYYY-MM-DD or null), durationSeconds(integer or null), distanceKm(number or null), avgPaceSecPerKm(integer or null), caloriesBurned(integer or null), avgHeartRate(integer or null), notes. Use metric units (km, min/km). Do not guess unreadable values; set them null. If this is not a workout summary set isCardioScreenshot false and confidence low.";
         String encoded = Base64.getEncoder().encodeToString(imageBytes);
-        String answer = generate(instruction, Map.of("inlineData", Map.of("mimeType", mimeType, "data", encoded)), true);
+        String answer = generate(instruction, Map.of("inlineData", Map.of("mimeType", mimeType, "data", encoded)), true, visionModel);
         try {
             int begin = answer.indexOf('{'), end = answer.lastIndexOf('}');
             if (begin < 0 || end < begin) throw new IllegalArgumentException("No JSON object in model output");
@@ -99,7 +101,7 @@ public class GeminiService {
                     : "Analyze this image and return strictly JSON {isFood:boolean,confidence:\"high|medium|low\",name,items:[{foodName,estimatedServingSize,quantityG,calories,proteinG,carbsG,fatG,fiberG,confidencePercent,uncertaintyNote}],calories,proteinG,carbsG,fatG,fiberG,confidencePercent,uncertaintyNote}. If not food or too blurry, set isFood=false and confidence=\"low\". [USER_INPUT]" + safeUserNote + "[/USER_INPUT]";
             String encoded = Base64.getEncoder().encodeToString(imageBytes);
             answer = generate(live.promptBlock() + "\n" + knowledge.retrieve(task) + "\n" + task,
-                    Map.of("inlineData", Map.of("mimeType", verifiedMime, "data", encoded)), true);
+                    Map.of("inlineData", Map.of("mimeType", verifiedMime, "data", encoded)), true, visionModel);
         } finally {
             Arrays.fill(imageBytes, (byte) 0);
         }
@@ -144,6 +146,92 @@ public class GeminiService {
         }
     }
 
+    private static final String UNCLEAR_MACHINE_MESSAGE = "Photo clear nahi aayi — thoda door se photo lein ya niche machine ka naam likhein";
+    private static final String[] MACHINE_SCAN_MODELS = {"gemini-2.5-flash", "gemini-2.0-flash"};
+
+    /**
+     * Gym machine photo/name scan. Tries the 2.5 -> 2.0 flash chain and strips markdown fences
+     * before JSON parsing. Blurry or unrecognized photos return recognized=false (HTTP 200),
+     * never a 500.
+     */
+    public AiDtos.MachineScanResult scanMachine(byte[] imageBytes, String mimeType, String notes, String machineName) {
+        String safeNotes = notes == null ? "" : notes.trim();
+        String safeName = machineName == null ? "" : machineName.trim();
+        String jsonShape = "Return strictly JSON {recognized:boolean,machineName:string,muscles:string[],exercises:[{name:string,muscleGroup:string,subMuscle:string,equipment:string,setupTip:string,trackingType:string}]}. muscleGroup must be one of Chest,Back,Shoulders,Biceps,Triceps,Legs,Glutes,Calves,Traps,Forearms,Core. trackingType is WEIGHT_REPS, BODYWEIGHT_REPS or TIME_SECONDS. setupTip is one short Hinglish setup cue (seat height, grip, pad position). List 3-6 exercises done on this machine. If the photo is blurry, not a gym machine, or unrecognized, set recognized=false and exercises=[].";
+        String task;
+        if (imageBytes != null && imageBytes.length > 0) {
+            task = "Identify the gym machine in this photo. " + jsonShape
+                    + (safeNotes.isBlank() ? "" : " User notes: " + safeNotes)
+                    + (safeName.isBlank() ? "" : " Machine name hint: " + safeName);
+        } else {
+            task = "The user typed a gym machine name instead of a photo: " + safeName + ". " + jsonShape
+                    + (safeNotes.isBlank() ? "" : " User notes: " + safeNotes);
+        }
+        Map<String, Object> imagePart = null;
+        if (imageBytes != null && imageBytes.length > 0) {
+            String verified = mimeType == null || mimeType.isBlank() ? "image/jpeg" : mimeType;
+            imagePart = Map.of("inlineData", Map.of("mimeType", verified, "data", Base64.getEncoder().encodeToString(imageBytes)));
+        }
+        String answer = null;
+        IllegalStateException last = null;
+        for (String candidate : MACHINE_SCAN_MODELS) {
+            try {
+                answer = generate(task, imagePart, true, candidate);
+                break;
+            } catch (IllegalStateException ex) {
+                last = ex;
+                if (ex.getMessage() != null && ex.getMessage().contains("not configured")) throw ex;
+                LOG.warn("Machine scan model {} failed: {}", candidate, ex.getMessage());
+            }
+        }
+        if (answer == null) {
+            throw last != null ? last : new IllegalStateException("Gemini service is unavailable");
+        }
+        try {
+            String cleaned = answer.trim()
+                    .replaceAll("(?s)```(?:json)?\\s*", "")
+                    .replaceAll("(?s)```\\s*", "")
+                    .trim();
+            int begin = cleaned.indexOf('{');
+            int end = cleaned.lastIndexOf('}');
+            if (begin < 0 || end < begin) throw new IllegalArgumentException("No JSON object in machine scan output");
+            JsonNode n = mapper.readTree(cleaned.substring(begin, end + 1));
+            boolean recognized = n.path("recognized").asBoolean(true);
+            String parsedName = n.path("machineName").asText(safeName);
+            List<AiDtos.MachineExercise> exercises = new ArrayList<>();
+            for (JsonNode x : n.path("exercises")) {
+                String exName = x.path("name").asText("").trim();
+                if (exName.isBlank()) continue;
+                exercises.add(new AiDtos.MachineExercise(
+                        exName,
+                        x.path("muscleGroup").asText("Chest"),
+                        x.path("subMuscle").asText(""),
+                        x.path("equipment").asText("machine"),
+                        x.path("setupTip").asText(""),
+                        x.path("trackingType").asText("WEIGHT_REPS")));
+            }
+            if (!recognized || exercises.isEmpty()) {
+                if (!recognized) {
+                    return new AiDtos.MachineScanResult(false, UNCLEAR_MACHINE_MESSAGE,
+                            parsedName.isBlank() ? safeName : parsedName, List.of(), List.of());
+                }
+                return new AiDtos.MachineScanResult(false, UNCLEAR_MACHINE_MESSAGE,
+                        parsedName.isBlank() ? safeName : parsedName, List.of(), List.of());
+            }
+            List<String> muscles = new ArrayList<>();
+            for (AiDtos.MachineExercise ex : exercises) {
+                if (ex.muscleGroup() != null && !ex.muscleGroup().isBlank() && !muscles.contains(ex.muscleGroup())) {
+                    muscles.add(ex.muscleGroup());
+                }
+            }
+            String message = n.path("message").asText("Machine recognized");
+            return new AiDtos.MachineScanResult(true, message, parsedName, muscles, exercises);
+        } catch (Exception parseEx) {
+            LOG.warn("Machine scan JSON parse failed: {}", parseEx.getMessage());
+            return new AiDtos.MachineScanResult(false, UNCLEAR_MACHINE_MESSAGE, safeName, List.of(), List.of());
+        }
+    }
+
     public String nutritionText(String email, String prompt, AiLiveContextService.LiveContext live) {
         String brain = CoachBrain.build(prompt, live);
         String math = brain.isBlank() ? DEFAULT_MATH_NOTE : brain;
@@ -168,6 +256,11 @@ public class GeminiService {
     }
 
     private String generate(String prompt, Map<String, Object> image, boolean jsonMode) {
+        return generate(prompt, image, jsonMode, null);
+    }
+
+    /** {@code modelOverride} sends one request to a specific model (vision scans use the lite flash). */
+    private String generate(String prompt, Map<String, Object> image, boolean jsonMode, String modelOverride) {
         if (key == null || key.isBlank() || key.startsWith("your-gemini")) {
             throw new IllegalStateException("GEMINI_API_KEY is not configured on the server");
         }
@@ -187,13 +280,14 @@ public class GeminiService {
                 "contents", List.of(Map.of("parts", parts)),
                 "generationConfig", genConfig);
 
+        String primaryModel = modelOverride == null || modelOverride.isBlank() ? model : modelOverride;
         try {
-            return invokeModel(model, body);
+            return invokeModel(primaryModel, body);
         } catch (IllegalStateException known) {
             throw known;
         } catch (Exception primaryEx) {
-            LOG.warn("Primary Gemini model {} failed: {}", model, summarizeGeminiError(primaryEx));
-            if (isRetryableForFallback(primaryEx) && fallbackModel != null && !fallbackModel.isBlank() && !fallbackModel.equals(model)) {
+            LOG.warn("Primary Gemini model {} failed: {}", primaryModel, summarizeGeminiError(primaryEx));
+            if (isRetryableForFallback(primaryEx) && fallbackModel != null && !fallbackModel.isBlank() && !fallbackModel.equals(primaryModel)) {
                 try {
                     return invokeModel(fallbackModel, body);
                 } catch (IllegalStateException known) {
@@ -249,8 +343,11 @@ public class GeminiService {
         if (ex instanceof ResourceAccessException || ex instanceof HttpServerErrorException) return true;
         if (ex instanceof HttpClientErrorException clientEx) {
             int code = clientEx.getStatusCode().value();
-            return code == 429 || code == 404;
+            // Auth/bad-request problems repeat on every model; quota, 404 (retired model) and 5xx do not.
+            return code == 429 || code == 404 || code >= 500;
         }
-        return false;
+        // A wrapped read timeout or dropped connection surfaces as a plain RestClientException; one
+        // retry on the fallback model is cheap next to failing the user's scan outright.
+        return !(ex instanceof IllegalArgumentException);
     }
 }

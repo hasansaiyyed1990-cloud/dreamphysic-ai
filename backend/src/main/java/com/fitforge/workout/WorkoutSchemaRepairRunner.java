@@ -53,7 +53,7 @@ public class WorkoutSchemaRepairRunner implements ApplicationRunner {
             "nutrition_reminder_prefs", "nutrition_targets", "daily_calorie_balances",
             "mission_deadline_changes", "weight_entries", "physique_check_ins",
             "daily_check_ins", "meal_categories",
-            "daily_tracking_days", "creatine_logs", "tracking_targets",
+            "daily_tracking_days", "creatine_logs", "tracking_targets", "daily_intake",
             "autopilot_days", "autopilot_settings", "autopilot_proposals",
             "autopilot_live_workout_state", "autopilot_physique_goals", "users"
     );
@@ -167,7 +167,8 @@ public class WorkoutSchemaRepairRunner implements ApplicationRunner {
                             "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' AND " +
                             "(table_name LIKE 'cardio!_%' ESCAPE '!' OR table_name LIKE 'diet!_%' ESCAPE '!' " +
                             "OR table_name LIKE 'weight!_%' ESCAPE '!' OR table_name LIKE 'workout!_%' ESCAPE '!' " +
-                            "OR table_name LIKE 'exercise!_%' ESCAPE '!')",
+                            "OR table_name LIKE 'exercise!_%' ESCAPE '!' OR table_name LIKE 'daily!_intake%' ESCAPE '!' " +
+                            "OR table_name LIKE 'section!_%' ESCAPE '!' OR table_name LIKE 'nutrition!_%' ESCAPE '!')",
                     String.class));
         } catch (Exception ex) {
             LOG.warn("Could not enumerate feature tables for schema repair", ex);

@@ -4,8 +4,8 @@
 
 @layer base {
   :root {
-    --safe-bottom: env(safe-area-inset-bottom, 0px);
-    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 12px);
+    --safe-top: env(safe-area-inset-top, 12px);
   }
 
   * {
@@ -77,10 +77,17 @@
   }
 
   .bottom-nav-safe {
-    padding-bottom: calc(12px + var(--safe-bottom));
+    padding-bottom: max(12px, env(safe-area-inset-bottom, 12px));
+  }
+
+  .sheet-safe {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 12px));
   }
 
   .content-safe {
-    padding-bottom: calc(80px + var(--safe-bottom));
+    padding-bottom: calc(80px + env(safe-area-inset-bottom, 12px));
+    /* One stray wide row must never drag the whole page sideways on a phone. `clip` stops the
+       horizontal bleed without creating a scroll container, so the sticky header keeps working. */
+    overflow-x: clip;
   }
 }

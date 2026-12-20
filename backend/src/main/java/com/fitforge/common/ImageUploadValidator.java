@@ -4,7 +4,7 @@ import java.util.Base64;
 import java.util.Locale;
 
 public final class ImageUploadValidator {
-    public static final int MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+    public static final int MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 
     private ImageUploadValidator() {}
 
@@ -37,7 +37,7 @@ public final class ImageUploadValidator {
 
     public static String validateBytesAndMime(byte[] bytes, String declaredMime) {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_IMAGE_BYTES) {
-            throw new IllegalArgumentException("Choose an image smaller than 10 MB");
+            throw new IllegalArgumentException("Choose an image smaller than 25 MB");
         }
         String verified = verifiedImageMime(bytes);
         if (verified == null || (declaredMime != null && !declaredMime.isBlank() && !verified.equalsIgnoreCase(declaredMime.trim()))) {

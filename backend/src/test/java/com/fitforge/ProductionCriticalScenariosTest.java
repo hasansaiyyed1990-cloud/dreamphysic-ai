@@ -404,9 +404,10 @@ class ProductionCriticalScenariosTest {
                                         @Value("${app.gemini.api-key}") String key,
                                         @Value("${app.gemini.base-url:https://generativelanguage.googleapis.com/v1beta}") String baseUrl,
                                         @Value("${app.gemini.model:gemini-2.5-flash}") String model,
+                                        @Value("${app.gemini.vision-model:gemini-2.5-flash-lite}") String visionModel,
                                         @Value("${app.gemini.fallback-model:gemini-2.5-flash-lite}") String fallback,
                                         @Value("${app.gemini.timeout-ms:1000}") long timeout) {
-            return new GeminiService(builder, mapper, knowledge, key, baseUrl, model, fallback, timeout) {
+            return new GeminiService(builder, mapper, knowledge, key, baseUrl, model, visionModel, fallback, timeout) {
                 @Override
                 public String nutritionText(String email, String prompt, AiLiveContextService.LiveContext live) {
                     return "Test Gemini response";

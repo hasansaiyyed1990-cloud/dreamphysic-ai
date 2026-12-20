@@ -3,7 +3,7 @@ import {
   Dumbbell, Plus, Play, Check, X, ChevronDown, ChevronUp, History, Search,
   Flame, TrendingUp, Trash2, Star, Pencil,
 } from 'lucide-react';
-import { api } from '../../shared/api.js';
+import { api, apiUpload } from '../../shared/api.js';
 import { GlassCard, TealButton, GhostButton, Spinner, ErrorMsg, Badge, Chip, ContentEmptyState } from '../../shared/ui.jsx';
 import { curatedGifUrl, loadGifIndex, matchGif } from './exerciseMedia.js';
 import { BODY_PARTS, PART_MUSCLES, PART_LABELS, bodyPartOf, cuesFor, formatDuration, matchesExercise, normalizeTerm } from './workoutCopy.js';
@@ -11,6 +11,9 @@ import { INDIAN_GYM_MACHINES } from './indianGymMachines.js';
 import { GYM_EXERCISES } from './gymExerciseSwapDb.js';
 import { scheduleRestTimerCompletion } from '../../shared/restTimerNotification.js';
 import { useAuth } from '../../shared/AuthContext.jsx';
+import { getLocalDateTimeStr } from '../../shared/date.js';
+import { registerBackHandler } from '../../shared/backButton.js';
+import { popularForTab } from './popularExercises.js';
 
 const SPLITS = ['Push', 'Pull', 'Legs', 'Upper', 'Lower', 'Full Body', 'Arms', 'Chest & Tri', 'Back & Bi', 'Home Gym'];
 
@@ -23,7 +26,11 @@ const MUSCLE_TABS = [
   { key: 'Biceps', muscles: ['Biceps', 'Forearms'] },
   { key: 'Triceps', muscles: ['Triceps'] },
   { key: 'Legs', muscles: ['Quadriceps', 'Hamstrings', 'Glutes', 'Calves', 'Adductors', 'Abductors', 'Legs'] },
-  { key: 'Core', muscles: ['Abdominals'] },
+  { key: 'Glutes', muscles: ['Glutes'] },
+  { key: 'Calves', muscles: ['Calves'] },
+  { key: 'Traps', muscles: ['Traps'] },
+  { key: 'Forearms', muscles: ['Forearms'] },
+  { key: 'Core', muscles: ['Abdominals', 'Core'] },
 ];
 
 const SPLIT_MUSCLES = {
@@ -64,50 +71,80 @@ const groupSetsByExercise = (sets) => {
   return grouped;
 };
 
-// Isolated stepper — won't re-render parent on tick
-const SetRow = memo(({ set, onChange, onDone, disabled = false, done = false }) => {
-  const [weight, setWeight] = useState(set.weightKg ? String(set.weightKg) : '');
-  const [reps, setReps] = useState(set.reps ? String(set.reps) : '');
-  const [setType, setSetType] = useState(set.setType || 'WORKING');
+// Isolated stepper — won't re-render parent on tick.
+// Earlier this row was reseeded from the parent's set object on every "done" change, and that
+// object only carried the exercise default (0 kg) — so saved kg/reps looked like they vanished.
+// Now it is seeded with plain numbers: saved set -> set above -> last session -> default, and it
+// reseeds only when those numbers actually change.
+const SetRow = memo(({ setNumber, initialWeight, initialReps, onDone, disabled = false, done = false }) => {
+  const [weight, setWeight] = useState(initialWeight ? String(initialWeight) : '');
+  const [reps, setReps] = useState(initialReps ? String(initialReps) : '');
+  const [setType, setSetType] = useState('WORKING');
   const [rpe, setRpe] = useState('');
   const [duration, setDuration] = useState('');
-  useEffect(() => { if (done) { setWeight(set.weightKg ? String(set.weightKg) : ''); setReps(set.reps ? String(set.reps) : ''); } }, [done, set.weightKg, set.reps]);
+  const [extras, setExtras] = useState(false); // warm-up/drop type, RPE and seconds stay folded
+  useEffect(() => { setWeight(initialWeight ? String(initialWeight) : ''); }, [initialWeight]);
+  useEffect(() => { setReps(initialReps ? String(initialReps) : ''); }, [initialReps]);
+  const hasExtras = setType !== 'WORKING' || Boolean(rpe) || Boolean(duration);
+  // One compact line per set (kg × reps + save) so 12 sets fit a phone screen; the rarely
+  // used set type / RPE / seconds open under a chevron instead of doubling every row.
   return (
-    <div className="flex items-center gap-2 py-2 border-b border-white/5 last:border-0">
-      <span className="tab-num text-muted text-xs w-6">{set.setNumber}</span>
-      <input
-        type="number"
-        inputMode="decimal"
-        placeholder="kg"
-        value={weight}
-        disabled={disabled}
-        onChange={e => { setWeight(e.target.value); onChange({ ...set, weightKg: parseFloat(e.target.value) || 0 }); }}
-        className="w-16 px-2 py-1.5 rounded-lg text-white text-sm text-center outline-none disabled:opacity-50"
-        style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
-      />
-      <select value={setType} disabled={disabled} onChange={e=>setSetType(e.target.value)} aria-label="Set type" className="w-20 px-1 py-1.5 rounded-lg text-white text-[10px] outline-none" style={{background:'#101827',border:'1px solid rgba(255,255,255,0.1)'}}>
-        <option value="WORKING">Work</option><option value="WARMUP">Warm-up</option><option value="DROP">Drop</option><option value="SUPERSET">Superset</option>
-      </select>
-      <input type="number" min="0" max="10" step="0.5" value={rpe} onChange={e=>setRpe(e.target.value)} placeholder="RPE" aria-label="RPE" disabled={disabled} className="w-12 px-1 py-1.5 rounded-lg text-white text-[10px] text-center outline-none" style={{background:'rgba(255,255,255,0.05)',border:'1px solid rgba(255,255,255,0.1)'}} />
-      <input type="number" min="0" max="3600" value={duration} onChange={e=>setDuration(e.target.value)} placeholder="sec" aria-label="Duration seconds" disabled={disabled} className="w-12 px-1 py-1.5 rounded-lg text-white text-[10px] text-center outline-none" style={{background:'rgba(255,255,255,0.05)',border:'1px solid rgba(255,255,255,0.1)'}} />
-      <span className="text-muted text-xs">×</span>
-      <input
-        type="number"
-        inputMode="numeric"
-        placeholder="reps"
-        value={reps}
-        disabled={disabled}
-        onChange={e => { setReps(e.target.value); onChange({ ...set, reps: parseInt(e.target.value, 10) || 0 }); }}
-        className="w-16 px-2 py-1.5 rounded-lg text-white text-sm text-center outline-none disabled:opacity-50"
-        style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
-      />
-      <button
-        disabled={disabled}
-        onClick={() => onDone({ ...set, setType, rpe: rpe ? Number(rpe) : null, durationSeconds: duration ? Number(duration) : null, weightKg: parseFloat(weight) || 0, reps: parseInt(reps, 10) || 0 })}
-        className={`ml-auto w-8 h-8 rounded-full flex items-center justify-center disabled:opacity-40 ${done ? 'bg-teal/25 border border-teal/50' : 'bg-teal/10 border border-teal/30'}`}
-      >
-        <Check size={13} className="text-teal" />
-      </button>
+    <div className="py-1.5 border-b border-white/5 last:border-0">
+      <div className="flex items-center gap-1">
+        <span className="tab-num text-muted text-xs w-4 shrink-0">{setNumber}</span>
+        <input
+          type="number"
+          inputMode="decimal"
+          placeholder="0"
+          aria-label={`Weight in kg for set ${setNumber}`}
+          value={weight}
+          disabled={disabled}
+          onChange={e => setWeight(e.target.value)}
+          className="w-14 shrink-0 px-1 py-1.5 rounded-lg text-white text-sm text-center outline-none disabled:opacity-50"
+          style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+        />
+        <span className="text-muted text-[10px] shrink-0">kg</span>
+        <span className="text-muted text-[10px] shrink-0">×</span>
+        <input
+          type="number"
+          inputMode="numeric"
+          placeholder="0"
+          aria-label={`Reps for set ${setNumber}`}
+          value={reps}
+          disabled={disabled}
+          onChange={e => setReps(e.target.value)}
+          className="w-12 shrink-0 px-1 py-1.5 rounded-lg text-white text-sm text-center outline-none disabled:opacity-50"
+          style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+        />
+        <span className="text-muted text-[10px] shrink-0">reps</span>
+        <button
+          onClick={() => setExtras(o => !o)}
+          aria-label={extras ? `Hide extra options for set ${setNumber}` : `Show set type, RPE and seconds for set ${setNumber}`}
+          aria-expanded={extras}
+          className="relative ml-auto shrink-0 w-6 h-6 rounded-md flex items-center justify-center text-muted"
+        >
+          <ChevronDown size={13} className={`transition-transform ${extras ? 'rotate-180' : ''}`} />
+          {hasExtras && !extras && <span className="absolute w-1 h-1 rounded-full bg-gold" />}
+        </button>
+        <button
+          disabled={disabled}
+          onClick={() => onDone({ setNumber, setType, rpe: rpe ? Number(rpe) : null, durationSeconds: duration ? Number(duration) : null, weightKg: parseFloat(weight) || 0, reps: parseInt(reps, 10) || 0 })}
+          aria-label={done ? `Edit saved set ${setNumber}` : `Save set ${setNumber}`}
+          title={done ? 'Saved · tap ✓ chip below to edit' : 'Save this set'}
+          className={`shrink-0 w-8 h-8 rounded-full flex items-center justify-center disabled:opacity-40 ${done ? 'bg-teal/25 border border-teal/50' : 'bg-teal/10 border border-teal/30'}`}
+        >
+          <Check size={13} className="text-teal" />
+        </button>
+      </div>
+      {extras && (
+        <div className="flex items-center gap-1.5 mt-1 pl-5">
+          <select value={setType} disabled={disabled} onChange={e => setSetType(e.target.value)} aria-label="Set type" className="flex-1 min-w-0 px-1 py-1 rounded-lg text-white text-[10px] outline-none" style={{ background: '#101827', border: '1px solid rgba(255,255,255,0.1)' }}>
+            <option value="WORKING">Work</option><option value="WARMUP">Warm-up</option><option value="DROP">Drop</option><option value="SUPERSET">Superset</option>
+          </select>
+          <input type="number" min="0" max="10" step="0.5" value={rpe} onChange={e => setRpe(e.target.value)} placeholder="RPE" aria-label="RPE" disabled={disabled} className="w-14 shrink-0 px-1 py-1 rounded-lg text-white text-[10px] text-center outline-none" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }} />
+          <input type="number" min="0" max="3600" value={duration} onChange={e => setDuration(e.target.value)} placeholder="sec" aria-label="Duration seconds" disabled={disabled} className="w-14 shrink-0 px-1 py-1 rounded-lg text-white text-[10px] text-center outline-none" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }} />
+        </div>
+      )}
     </div>
   );
 });
@@ -302,13 +339,288 @@ function ExerciseDetail({ exercise, onClose, onAdd, canAdd, onStartSession, hist
         </div>
 
         {/* Sticky action: always visible, even when the instructions are long */}
-        <div className="p-3 border-t border-white/10" style={{ background: '#0b1220' }}>
+        <div className="p-3 border-t border-white/10 sheet-safe" style={{ background: '#0b1220' }}>
           {canAdd ? (
             <TealButton onClick={() => { onAdd(exercise); onClose(); }} className="w-full text-sm py-2.5">+ Add to today's session</TealButton>
           ) : (
             <TealButton onClick={() => { onStartSession(exercise); onClose(); }} className="w-full text-sm py-2.5">+ Start a session with this</TealButton>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+// Client-side image compression for machine photos: max 1280px, JPEG 0.8, target < 350 KB.
+async function compressMachineImage(file) {
+  try {
+    if (!file || !String(file.type || '').startsWith('image/')) return file;
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    const img = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = reject;
+      image.src = dataUrl;
+    });
+    const maxDim = 1280;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round((img.width || 1) * scale));
+    canvas.height = Math.max(1, Math.round((img.height || 1) * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    let quality = 0.8;
+    let blob = null;
+    for (let pass = 0; pass < 5; pass += 1) {
+      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (blob && blob.size <= 350 * 1024) break;
+      quality = Math.max(0.32, quality - 0.12);
+    }
+    if (!blob) return file;
+    return new File([blob], 'machine-scan.jpg', { type: 'image/jpeg' });
+  } catch {
+    return file;
+  }
+}
+
+/** AI Gym Machine Scanner: photo (camera/gallery), typed name, grouped exercise results. */
+function MachineScannerModal({ onClose, onToday, onSave }) {
+  const [mode, setMode] = useState('menu'); // menu | name | result
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState(null);
+  const [muscleFilter, setMuscleFilter] = useState('All');
+  const [notes, setNotes] = useState('');
+  const [name, setName] = useState('');
+  const [addingKey, setAddingKey] = useState('');
+  const [toast, setToast] = useState('');
+  const cameraRef = useRef(null);
+  const galleryRef = useRef(null);
+  const toastTimer = useRef(null);
+
+  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
+
+  function showToast(message) {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 1800);
+  }
+
+  function applyResult(res) {
+    const safe = res && typeof res === 'object' ? res : { recognized: false, exercises: [] };
+    const exercises = Array.isArray(safe.exercises) ? safe.exercises.filter((x) => x && x.name) : [];
+    const muscles = Array.isArray(safe.muscles) && safe.muscles.length
+      ? safe.muscles
+      : [...new Set(exercises.map((x) => x.muscleGroup).filter(Boolean))];
+    setResult({ ...safe, exercises, muscles });
+    setMuscleFilter('All');
+    setMode('result');
+    if (!safe.recognized || !exercises.length) {
+      setError(safe.message || 'Photo clear nahi aayi — thoda door se photo lein ya niche machine ka naam likhein');
+    }
+  }
+
+  async function scanFile(file) {
+    if (!file || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const compressed = await compressMachineImage(file);
+      const res = await apiUpload('/workout/scan-machine', { file: compressed, timeoutMs: 60000, fields: { __fileField: 'file', ...(notes.trim() ? { notes: notes.trim() } : {}) } });
+      applyResult(res);
+    } catch (e) {
+      setError(e.message || 'Machine scan failed. Dobara try karein.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function scanByName() {
+    const machineName = name.trim();
+    if (!machineName) { setError('Machine ka naam likhein'); return; }
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api('/workout/scan-machine', { method: 'POST', body: { machineName, notes: notes.trim() || undefined } });
+      applyResult(res);
+    } catch (e) {
+      setError(e.message || 'Machine scan failed. Dobara try karein.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAction(exercise, kind) {
+    const key = `${exercise.name}:${kind}`;
+    if (addingKey) return;
+    setAddingKey(key);
+    try {
+      if (kind === 'today') onToday(exercise);
+      else await onSave(exercise);
+      showToast('✓ Added');
+    } catch (e) {
+      setError(e.message || 'Add nahi hua');
+    } finally {
+      setAddingKey('');
+    }
+  }
+
+  const exercises = Array.isArray(result?.exercises) ? result.exercises : [];
+  const muscles = Array.isArray(result?.muscles) ? result.muscles : [];
+  const visible = muscleFilter === 'All' ? exercises : exercises.filter((x) => x.muscleGroup === muscleFilter);
+  const grouped = [];
+  for (const ex of visible) {
+    const groupKey = `${ex.muscleGroup || 'Other'} · ${ex.subMuscle || ex.muscleGroup || 'General'}`;
+    let bucket = grouped.find((g) => g.key === groupKey);
+    if (!bucket) { bucket = { key: groupKey, muscleGroup: ex.muscleGroup || 'Other', subMuscle: ex.subMuscle || '', rows: [] }; grouped.push(bucket); }
+    bucket.rows.push(ex);
+  }
+
+  return (
+    <div className="fixed inset-0 z-[75] flex items-end justify-center bg-black/75" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl border-t border-teal/25 p-4 sheet-safe space-y-3" style={{ background: '#0b1220' }} onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-white font-bold flex items-center gap-1.5"><span>📸</span> Scan Machine</h3>
+            <p className="text-muted text-[11px]">Machine ki photo lo ya naam likho — AI exercises bata dega</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close machine scanner" className="w-8 h-8 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><X size={14} className="text-muted" /></button>
+        </div>
+
+        <ErrorMsg message={error} onDismiss={() => setError('')} />
+
+        {mode === 'menu' && (
+          <div className="space-y-2">
+            <input
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Optional note (e.g. chest wali machine, seat par baithe)"
+              className="w-full px-3 py-2 rounded-xl text-white text-xs outline-none"
+              style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+            />
+            <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) scanFile(f); }} />
+            <input ref={galleryRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) scanFile(f); }} />
+            <button type="button" disabled={busy} onClick={() => cameraRef.current?.click()} className="w-full flex items-center gap-3 p-3 rounded-xl border border-teal/25 bg-teal/5 text-left active:scale-[0.99] disabled:opacity-50">
+              <span className="w-10 h-10 rounded-xl bg-teal/15 border border-teal/30 flex items-center justify-center text-lg">📷</span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-white text-sm font-semibold">Take Photo</span>
+                <span className="block text-muted text-[11px]">Camera se machine ki photo lo</span>
+              </span>
+            </button>
+            <button type="button" disabled={busy} onClick={() => galleryRef.current?.click()} className="w-full flex items-center gap-3 p-3 rounded-xl border border-white/10 bg-white/5 text-left active:scale-[0.99] disabled:opacity-50">
+              <span className="w-10 h-10 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center text-lg">🖼️</span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-white text-sm font-semibold">Choose from Gallery</span>
+                <span className="block text-muted text-[11px]">Pehle se li hui photo chuno</span>
+              </span>
+            </button>
+            <button type="button" disabled={busy} onClick={() => { setMode('name'); setError(''); }} className="w-full flex items-center gap-3 p-3 rounded-xl border border-white/10 bg-white/5 text-left active:scale-[0.99] disabled:opacity-50">
+              <span className="w-10 h-10 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center text-lg">⌨️</span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-white text-sm font-semibold">Type Machine Name</span>
+                <span className="block text-muted text-[11px]">Photo nahi hai? Naam likh do</span>
+              </span>
+            </button>
+          </div>
+        )}
+
+        {mode === 'name' && (
+          <div className="space-y-2">
+            <input
+              autoFocus
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') scanByName(); }}
+              placeholder="e.g. Pec Deck, Lat Pulldown, Leg Press"
+              className="w-full px-3 py-2.5 rounded-xl text-white text-sm outline-none"
+              style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+            />
+            <input
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Optional note"
+              className="w-full px-3 py-2 rounded-xl text-white text-xs outline-none"
+              style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+            />
+            <div className="flex gap-2">
+              <TealButton onClick={scanByName} disabled={busy} className="flex-1 text-xs py-2.5">{busy ? 'Dhoondh raha hai…' : 'Find Exercises'}</TealButton>
+              <GhostButton onClick={() => { setMode('menu'); setError(''); }} className="text-xs py-2.5 px-3">Back</GhostButton>
+            </div>
+          </div>
+        )}
+
+        {mode === 'result' && (
+          <div className="space-y-3">
+            {result?.machineName && (
+              <div className="p-3 rounded-xl bg-teal/5 border border-teal/20">
+                <p className="text-teal text-[10px] font-semibold uppercase tracking-wide">Machine Name</p>
+                <p className="text-white font-bold text-base mt-0.5">{result.machineName}</p>
+                {muscles.length > 0 && (
+                  <div className="mt-2">
+                    <p className="text-muted text-[10px] uppercase tracking-wide mb-1">All Muscles Worked</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {muscles.map((m) => <span key={m} className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-white/80 text-[10px]">{m}</span>)}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            {muscles.length > 0 && (
+              <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                {['All', ...muscles].map((m) => (
+                  <Chip key={m} label={m} active={muscleFilter === m} onClick={() => setMuscleFilter(m)} />
+                ))}
+              </div>
+            )}
+            {grouped.map((group) => (
+              <div key={group.key}>
+                <p className="text-teal text-[10px] font-bold uppercase tracking-wider mb-1">{group.muscleGroup}{group.subMuscle ? ` · ${group.subMuscle}` : ''}</p>
+                <div className="space-y-2">
+                  {group.rows.map((ex, i) => {
+                    const rowKey = `${ex.name}-${i}`;
+                    const todayBusy = addingKey === `${ex.name}:today`;
+                    const saveBusy = addingKey === `${ex.name}:save`;
+                    return (
+                      <div key={rowKey} className="p-2.5 rounded-xl bg-white/5 border border-white/10">
+                        <p className="text-white text-sm font-semibold">{ex.name}</p>
+                        <p className="text-muted text-[10px] mt-0.5">{ex.muscleGroup}{ex.subMuscle ? ` · ${ex.subMuscle}` : ''}{ex.equipment ? ` · ${ex.equipment}` : ''}</p>
+                        {ex.setupTip && <p className="text-white/70 text-[11px] mt-1 leading-snug">💡 {ex.setupTip}</p>}
+                        <div className="flex gap-2 mt-2">
+                          <button type="button" disabled={Boolean(addingKey)} onClick={() => handleAction(ex, 'today')} className="flex-1 py-1.5 rounded-lg bg-teal/15 border border-teal/35 text-teal text-[11px] font-semibold disabled:opacity-50 flex items-center justify-center gap-1">
+                            {todayBusy ? <Spinner size={12} /> : null} + Today
+                          </button>
+                          <button type="button" disabled={Boolean(addingKey)} onClick={() => handleAction(ex, 'save')} className="flex-1 py-1.5 rounded-lg bg-white/5 border border-white/10 text-white/80 text-[11px] font-semibold disabled:opacity-50 flex items-center justify-center gap-1">
+                            {saveBusy ? <Spinner size={12} /> : null} + Save
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+            <button type="button" onClick={() => { setMode('menu'); setResult(null); setError(''); }} className="w-full py-2 rounded-xl border border-white/10 bg-white/5 text-white/75 text-xs font-semibold">Scan another machine</button>
+          </div>
+        )}
+
+        {busy && (
+          <div className="flex items-center justify-center gap-2 py-2 text-teal text-xs">
+            <Spinner size={16} /> AI machine pehchaan raha hai…
+          </div>
+        )}
+
+        {toast && (
+          <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[90] px-4 py-2 rounded-full bg-teal text-bg text-xs font-bold shadow-lg">{toast}</div>
+        )}
       </div>
     </div>
   );
@@ -341,6 +653,7 @@ export default function WorkoutPage() {
   const [savingSet, setSavingSet] = useState(false);
   const [creating, setCreating] = useState(false);
   const [openSession, setOpenSession] = useState(null);
+  const [machineOpen, setMachineOpen] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
   const [draft, setDraft] = useState({ name: '', muscle: 'Chest', customMuscleGroup: '', subMuscle: '', equipment: '', trackingType: 'WEIGHT_REPS', sets: 3, reps: 8, rest: 90 });
@@ -350,6 +663,7 @@ export default function WorkoutPage() {
   const [savedRoutines, setSavedRoutines] = useState([]);
   const [editingRoutineId, setEditingRoutineId] = useState(null);
   const [sections, setSections] = useState([]);
+  const [sectionsOpen, setSectionsOpen] = useState(false);
   const [newSectionName, setNewSectionName] = useState('');
   const [browseSectionId, setBrowseSectionId] = useState(null);
   const [renamingId, setRenamingId] = useState(null);
@@ -366,6 +680,18 @@ export default function WorkoutPage() {
   const [pendingSave, setPendingSave] = useState(null);
   const [now, setNow] = useState(Date.now());
   const activeKey = `dp_active_session_${userKey}`;
+
+  // Android hardware Back closes the top-most open sheet/modal before leaving the screen.
+  useEffect(() => {
+    if (!machineOpen && !detail && !pendingSave && !addOpen) return undefined;
+    return registerBackHandler(() => {
+      if (machineOpen) { setMachineOpen(false); return true; }
+      if (pendingSave) { setPendingSave(null); return true; }
+      if (detail) { setDetail(null); return true; }
+      if (addOpen) { setAddOpen(false); return true; }
+      return false;
+    });
+  }, [machineOpen, detail, pendingSave, addOpen]);
 
   const loadControllerRef = useRef(null);
   const swapControllerRef = useRef(null);
@@ -612,7 +938,7 @@ export default function WorkoutPage() {
   async function startSession(split, starterExercise = null) {
     setCreating(true);
     try {
-      const sessionDate = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 19);
+      const sessionDate = getLocalDateTimeStr();
       const session = await api('/workouts', { method: 'POST', body: { name: split, sessionDate } });
       const allowed = SPLIT_MUSCLES[split];
       const starters = Array.isArray(starterExercise)
@@ -684,7 +1010,7 @@ export default function WorkoutPage() {
       }));
       (async () => {
         try {
-      const sessionDate = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 19);
+      const sessionDate = getLocalDateTimeStr();
           const session = await api('/workouts', { method: 'POST', body: { name: pending.split || 'Autopilot Workout', sessionDate } });
           setActiveSession({ ...session, split: pending.split || 'Autopilot Workout', exercises: mapped });
           setCompletedSetKeys([]);
@@ -705,22 +1031,24 @@ export default function WorkoutPage() {
     inFlightSetKeysRef.current.add(key);
     setSavingSet(true);
     try {
+      const safeWeight = Number(setData.weightKg) || 0;
+      const safeReps = Number(setData.reps) || 0;
       const saved = await api(`/workouts/${workoutId}/sets`, { method: 'POST', body: {
         exerciseName: setData.exerciseName,
-        setNumber: setData.setNumber,
-        reps: setData.reps,
-        weightKg: setData.weightKg,
-        previousWeightKg: setData.previousWeightKg ?? null,
-        restSeconds: setData.restSeconds,
+        setNumber: Number(setData.setNumber) || 1,
+        reps: safeReps,
+        weightKg: safeWeight,
+        previousWeightKg: Number.isFinite(Number(setData.previousWeightKg)) && setData.previousWeightKg !== null && setData.previousWeightKg !== undefined ? Number(setData.previousWeightKg) : null,
+        restSeconds: Number(setData.restSeconds) || 0,
         muscleGroup: setData.muscleGroup || '',
         subMuscle: setData.subMuscle || '',
         equipment: setData.equipment || '',
         setType: setData.setType || 'WORKING',
-        trackingType: setData.trackingType || (Number(setData.weightKg) > 0 ? 'WEIGHT_REPS' : 'BODYWEIGHT_REPS'),
+        trackingType: setData.trackingType || (safeWeight > 0 ? 'WEIGHT_REPS' : 'BODYWEIGHT_REPS'),
         weightMode: setData.weightMode || 'TOTAL',
-        durationSeconds: setData.durationSeconds || null,
-        rpe: setData.rpe || null,
-        rir: setData.rir ?? null,
+        durationSeconds: setData.durationSeconds ? Number(setData.durationSeconds) || null : null,
+        rpe: setData.rpe ? Number(setData.rpe) || null : null,
+        rir: setData.rir !== null && setData.rir !== undefined ? Number(setData.rir) || 0 : null,
         notes: setData.notes || null,
         completed: true,
       } });
@@ -743,6 +1071,14 @@ export default function WorkoutPage() {
       inFlightSetKeysRef.current.delete(key);
       setSavingSet(false);
     }
+  }
+
+  // A saved set stays editable: tap its ✓ chip, change kg/reps, press ✓ again — the same set
+  // number updates the existing row on the server instead of creating a duplicate.
+  function reopenSet(exerciseName, setNumber) {
+    if (!activeSession) return;
+    const key = `${activeSession.id}:${exerciseName}:${setNumber}`;
+    setCompletedSetKeys(keys => keys.filter(k => k !== key));
   }
 
   function finishSession() {
@@ -912,7 +1248,14 @@ export default function WorkoutPage() {
     return ex.primaryMuscles?.length ? ex.primaryMuscles : [ex.muscleGroup];
   }).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
   const queryLower = query.trim().toLowerCase();
-  const filteredLibrary = library
+  // Popular staple exercises are always pinned at the top for the active muscle/sub-muscle tab.
+  const pinnedPopular = popularForTab(muscleTab, selectedSubMuscle, library).filter(ex => {
+    if (equipTab !== 'All' && !String(ex.equipment || '').toLowerCase().includes(equipTab)) return false;
+    if (queryLower && !matchesExercise({ ...ex, name: ex.matchKey || ex.displayName || ex.name }, queryLower)) return false;
+    return true;
+  });
+  const pinnedKeys = new Set(pinnedPopular.map(ex => shortName(ex.matchKey || ex.displayName || ex.name).toLowerCase()));
+  const filteredLibrary = (Array.isArray(library) ? library : [])
     .filter(ex => {
       if (!queryLower && activeMuscles && !activeMuscles.includes(ex.muscleGroup) && !(ex.primaryMuscles || []).some(m=>activeMuscles.includes(m)) && !(ex.secondaryMuscles || []).some(m=>activeMuscles.includes(m))) return false;
       if (selectedSubMuscle && ![...(ex.primaryMuscles || []),...(ex.secondaryMuscles || []),ex.muscleGroup].some(m=>String(m || '').toLowerCase()===selectedSubMuscle.toLowerCase())) return false;
@@ -920,6 +1263,7 @@ export default function WorkoutPage() {
       if (!queryLower) return true;
       return matchesExercise(ex, queryLower);
     })
+    .filter(ex => !pinnedKeys.has(shortName(ex.name).toLowerCase()))
     .filter((ex, i, arr) => arr.findIndex(x => shortName(x.name).toLowerCase() === shortName(ex.name).toLowerCase()) === i)
     .slice(0, 80);
 
@@ -1024,6 +1368,8 @@ export default function WorkoutPage() {
   );
 
   const plannedSets = activeSession?.exercises?.reduce((n, e) => n + e.sets, 0) || 0;
+  const liveVolume = Math.round(Object.values(loggedSets).reduce((sum, v) => sum + Number(v.weightKg || 0) * Number(v.reps || 0), 0));
+  const sessionPct = plannedSets > 0 ? Math.min(100, Math.round((completedSetKeys.length / plannedSets) * 100)) : 0;
   // Ek body part = ek apna section/column. Naya part add hote hi uska naya
   // section ban jata hai; row apna original index rakhti hai taaki remove sahi jaye.
   const sessionGroups = useMemo(() => {
@@ -1116,8 +1462,15 @@ export default function WorkoutPage() {
           {restTimer !== null && <RestTimer seconds={restTimer} onDone={() => setRestTimer(null)} />}
 
           <GlassCard>
-            <h3 className="font-semibold text-white mb-3 flex items-center gap-2"><Dumbbell size={16} className="text-teal" /> My Muscle Sections</h3>
-            <div className="flex gap-2 mb-3">
+            {/* Folders stay folded so the running session (or the body-part picker) is what you see first. */}
+            <button onClick={() => setSectionsOpen(o => !o)} aria-expanded={sectionsOpen} className="w-full flex items-center justify-between gap-2 text-left">
+              <h3 className="font-semibold text-white flex items-center gap-2"><Dumbbell size={16} className="text-teal" /> My Muscle Sections
+                <span className="text-muted text-[10px] font-normal">{sections.length ? `${sections.length} saved` : 'none yet'}</span>
+              </h3>
+              {sectionsOpen ? <ChevronUp size={16} className="text-muted shrink-0" /> : <ChevronDown size={16} className="text-muted shrink-0" />}
+            </button>
+            {sectionsOpen && <>
+            <div className="flex gap-2 mt-3 mb-3">
               <input value={newSectionName} onChange={e=>setNewSectionName(e.target.value)} placeholder="New section, e.g. Triceps" className="flex-1 px-3 py-2 rounded-xl text-white text-sm outline-none" style={{background:'rgba(255,255,255,0.05)',border:'1px solid rgba(255,255,255,0.1)'}} />
               <button onClick={addSection} className="px-3 py-2 rounded-xl text-xs font-semibold border border-teal/20 bg-teal/5 text-teal flex items-center gap-1"><Plus size={14}/>Add</button>
             </div>
@@ -1128,8 +1481,9 @@ export default function WorkoutPage() {
               </div>
               {(section.exercises||[]).map(ex=><div key={ex.id} className="flex items-center gap-2 py-1.5 border-b border-white/5 last:border-0"><p className="text-white text-xs flex-1">{ex.exerciseName}{ex.equipment?<span className="text-muted"> · {ex.equipment}</span>:null}</p><button onClick={()=>removeExerciseFromSection(section,ex.id)} aria-label="Remove exercise from section" className="text-muted"><X size={13}/></button></div>)}
               <div className="flex gap-2 mt-2"><button onClick={()=>setBrowseSectionId(browseSectionId===section.id?null:section.id)} className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-teal/20 bg-teal/5 text-teal flex items-center gap-1"><Search size={12}/>Browse exercises</button>{(section.exercises||[]).length>0&&<button onClick={()=>startSession(section.name,section.exercises.map(ex=>({name:ex.exerciseName,muscleGroup:ex.muscleGroup,equipment:ex.equipment,sets:3,reps:8,restSeconds:90})))} disabled={creating} className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-white/10 text-white flex items-center gap-1"><Play size={12}/>Start section</button>}</div>
-              {browseSectionId===section.id&&<div className="mt-2">{browseExercises(section).length===0&&<p className="text-muted text-xs">No {section.name} exercises found.</p>}{browseExercises(section).map((ex,i)=><button key={`${ex.name}-${i}`} onClick={()=>addExerciseToSection(section,ex)} className="w-full flex items-center gap-2 py-2 border-b border-white/5 last:border-0 text-left"><Plus size={13} className="text-teal"/><span className="text-white text-xs flex-1">{ex.name}</span><span className="text-muted text-xs">{ex.equipment||ex.muscleGroup||ex.muscle}</span></button>)}</div>}
+              {browseSectionId===section.id&&<div className="mt-2">{browseExercises(section).length===0&&<p className="text-muted text-xs">No {section.name} exercises found.</p>}{browseExercises(section).map((ex,i)=><button key={`${ex.name}-${i}`} onClick={()=>addExerciseToSection(section,ex)} className="w-full flex items-center gap-2 py-2 border-b border-white/5 last:border-0 text-left"><Plus size={13} className="text-teal"/><span className="text-white text-xs flex-1 truncate">{ex.name}</span><span className="text-muted text-[10px] shrink-0">{ex.equipment||ex.muscleGroup||ex.muscle}</span></button>)}</div>}
             </div>)}
+            </>}
           </GlassCard>
 
           {activeSession ? (
@@ -1138,10 +1492,13 @@ export default function WorkoutPage() {
                 <div>
                   <Badge color="teal">LIVE SESSION</Badge>
                   <h3 className="text-white font-bold mt-1">{activeSession.split}</h3>
-                  <p className="text-muted text-[11px]">{activeSession.exercises?.length || 0} exercises · {plannedSets} sets planned</p>
+                  <p className="text-muted text-[11px]">{activeSession.exercises?.length || 0} exercises · {plannedSets} sets planned · {liveVolume > 0 ? `${liveVolume.toLocaleString()} kg volume` : 'volume 0 kg'}</p>
                   <p className="text-teal text-[11px] mt-0.5 tab-num">
                     {activeSession.startedAt ? formatDuration(now - activeSession.startedAt) : '00:00'} · {completedSetKeys.length}/{plannedSets} sets done
                   </p>
+                  <div className="h-1.5 rounded-full bg-white/5 mt-1.5 overflow-hidden" role="progressbar" aria-valuenow={sessionPct} aria-valuemin={0} aria-valuemax={100} aria-label="Session progress">
+                    <div className="h-full rounded-full bg-teal transition-all" style={{ width: `${sessionPct}%` }} />
+                  </div>
                 </div>
                 <div className="flex gap-1.5"><GhostButton onClick={saveCurrentRoutine} className="text-[10px] py-1 px-2">Save plan</GhostButton><TealButton onClick={finishSession} className="text-xs py-1.5 px-3">Finish</TealButton></div>
               </div>
@@ -1159,7 +1516,7 @@ export default function WorkoutPage() {
                     <div className="flex items-center gap-2 mb-2">
                       <ExerciseDemo name={ex.name} exerciseId={ex.id} images={ex.images} size={46} />
                       <button onClick={() => openDetailFor(ex.name)} className="flex-1 min-w-0 text-left">
-                        <p className="text-white text-sm font-semibold truncate">
+                        <p className="text-white text-sm font-semibold leading-tight line-clamp-2">
                           <span className="text-muted text-[10px] mr-1">#{ei + 1}</span>{ex.name}
                         </p>
                         <p className="text-muted text-[11px]">{ex.sets} sets × {ex.reps} reps · {ex.rest}s rest · {done}/{ex.sets} done</p>
@@ -1178,25 +1535,47 @@ export default function WorkoutPage() {
                     )}
 
                     {Object.entries(loggedSets).filter(([k]) => k.startsWith(`${ex.name}:`)).length > 0 && (
-                      <div className="flex flex-wrap gap-1 mb-1">
+                      <div className="flex flex-wrap items-center gap-1 mb-1">
                         {Object.entries(loggedSets).filter(([k]) => k.startsWith(`${ex.name}:`)).map(([k, v]) => (
-                          <span key={k} className="px-1.5 py-0.5 rounded-md bg-black/30 border border-teal/20 text-teal/80 text-[10px]">
+                          <button
+                            key={k}
+                            onClick={() => reopenSet(ex.name, Number(k.split(':').pop()))}
+                            aria-label={`Edit saved set ${k.split(':').pop()} of ${ex.name}`}
+                            title="Saved · tap to edit again"
+                            className="px-1.5 py-0.5 rounded-md bg-black/30 border border-teal/20 text-teal/80 text-[10px]"
+                          >
                             {v.weightKg}kg × {v.reps} ✓
-                          </span>
+                          </button>
                         ))}
+                        <span className="text-muted text-[9px]">tap ✓ to edit</span>
                       </div>
                     )}
 
-                    {Array.from({ length: ex.sets }, (_, si) => (
-                      <SetRow
-                        key={si}
-                        set={{ setNumber: si + 1, weightKg: si === 0 ? ex.defaultWeight : ex.defaultWeight, reps: si === 0 ? ex.defaultReps : ex.reps, restSeconds: ex.rest, previousWeightKg: ex.previous?.[si]?.weightKg ?? null }}
-                        onChange={() => {}}
-                        disabled={savingSet || completedSetKeys.includes(`${activeSession.id}:${ex.name}:${si + 1}`)}
-                        done={completedSetKeys.includes(`${activeSession.id}:${ex.name}:${si + 1}`)}
-                        onDone={(s) => logSet(activeSession.id, { ...s, exerciseName: ex.name, restSeconds: ex.rest, muscleGroup: ex.muscleGroup || ex.subMuscle || ex.muscle, subMuscle: ex.subMuscle || ex.muscleGroup || ex.muscle, equipment: ex.equipment || '', trackingType: ex.trackingType || 'WEIGHT_REPS' })}
-                      />
-                    ))}
+                    {Array.from({ length: ex.sets }, (_, si) => {
+                      const setKey = `${ex.name}:${si + 1}`;
+                      const saved = loggedSets[setKey];
+                      const above = loggedSets[`${ex.name}:${si}`];
+                      const prior = ex.previous?.[si];
+                      const isDone = completedSetKeys.includes(`${activeSession.id}:${ex.name}:${si + 1}`);
+                      // Saved first, then "same as the set above", then last session, then the plan default.
+                      const startWeight = saved ? Number(saved.weightKg || 0)
+                        : above ? Number(above.weightKg || 0)
+                        : Number(prior?.weightKg ?? ex.defaultWeight ?? 0);
+                      const startReps = saved ? Number(saved.reps || 0)
+                        : above ? Number(above.reps || 0)
+                        : Number(prior?.reps ?? ex.reps ?? ex.defaultReps ?? 0);
+                      return (
+                        <SetRow
+                          key={`${ex.name}-${si + 1}`}
+                          setNumber={si + 1}
+                          initialWeight={startWeight}
+                          initialReps={startReps}
+                          disabled={savingSet || isDone}
+                          done={isDone}
+                          onDone={(s) => logSet(activeSession.id, { ...s, exerciseName: ex.name, restSeconds: ex.rest, muscleGroup: ex.muscleGroup || ex.subMuscle || ex.muscle, subMuscle: ex.subMuscle || ex.muscleGroup || ex.muscle, equipment: ex.equipment || '', trackingType: ex.trackingType || 'WEIGHT_REPS' })}
+                        />
+                      );
+                    })}
                     <div className="flex gap-2 mt-1.5">
                       <GhostButton onClick={() => addSetSlot(ei)} className="text-[11px] py-1 px-2">+ set</GhostButton>
                       <GhostButton onClick={() => removeSetSlot(ei)} className="text-[11px] py-1 px-2">− set</GhostButton>
@@ -1354,6 +1733,65 @@ export default function WorkoutPage() {
               style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
             />
           </div>
+
+          <button
+            type="button"
+            onClick={() => setMachineOpen(true)}
+            className="w-full flex items-center gap-3 p-3 rounded-xl border border-teal/25 bg-teal/5 active:scale-[0.99] text-left"
+          >
+            <span className="w-9 h-9 rounded-xl bg-teal/15 border border-teal/30 flex items-center justify-center text-base">📸</span>
+            <span className="flex-1 min-w-0">
+              <span className="block text-white text-sm font-semibold">Scan Machine</span>
+              <span className="block text-muted text-[11px]">Photo lo ya naam likho — AI exercises aur setup batayega</span>
+            </span>
+          </button>
+
+          {!machineMode && pinnedPopular.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-white text-xs font-bold">🔥 Popular · {muscleTab}{selectedSubMuscle ? ` · ${selectedSubMuscle}` : ''}</p>
+                <span className="text-muted text-[10px]">{pinnedPopular.length} pinned</span>
+              </div>
+              {pinnedPopular.map(ex => {
+                const popularName = ex.matchKey || ex.displayName || shortName(ex.name);
+                const favKey = String(ex.name || popularName).toLowerCase();
+                const isFav = favoriteExercises.some(n => String(n).toLowerCase() === favKey);
+                return (
+                  <GlassCard key={`popular-${ex.id || popularName}`}>
+                    <div className="flex items-center gap-3">
+                      <button type="button" onClick={() => setDetail(ex)} className="flex items-center gap-3 flex-1 min-w-0 text-left">
+                        <ExerciseDemo name={ex.name} images={ex.imageUrls} size={42} />
+                        <div className="flex-1 min-w-0">
+                          <p className="text-white text-sm font-semibold truncate">{popularName}</p>
+                          <p className="text-muted text-[10px]">
+                            <span className="text-gold">🔥 Popular</span> · {ex.muscleGroup}{ex.equipment ? ` · ${ex.equipment}` : ''}
+                          </p>
+                        </div>
+                      </button>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => { e.stopPropagation(); quickAdd(ex); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); quickAdd(ex); } }}
+                        aria-label={`Add ${popularName} to workout`}
+                        className="w-7 h-7 rounded-full bg-teal/10 border border-teal/30 flex items-center justify-center shrink-0"
+                      >
+                        <Plus size={12} className="text-teal" />
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); toggleFavorite({ ...ex, name: popularName }); }}
+                        aria-label={`${isFav ? 'Unfavorite' : 'Favorite'} ${popularName}`}
+                        className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 ${isFav ? 'bg-gold/15 border-gold/40' : 'bg-white/5 border-white/10'}`}
+                      >
+                        <Star size={12} className={isFav ? 'text-gold fill-current' : 'text-muted'} />
+                      </button>
+                    </div>
+                  </GlassCard>
+                );
+              })}
+            </div>
+          )}
 
           {(favoriteExercises.length > 0 || recentExercises.length > 0) && <GlassCard>
             {favoriteExercises.length > 0 && <div className="mb-2"><p className="text-gold text-[10px] font-bold uppercase tracking-wide mb-1">Favorites</p><div className="flex gap-1.5 overflow-x-auto">{favoriteExercises.map(name=>{const ex=[...library,...savedExercises,...INDIAN_GYM_MACHINES].find(x=>x.name.toLowerCase()===name.toLowerCase());return ex?<button key={name} onClick={()=>quickAdd(ex)} className="px-2 py-1 rounded-lg bg-gold/10 border border-gold/20 text-gold text-[10px] whitespace-nowrap">★ {shortName(name)}</button>:null;})}</div></div>}
@@ -1595,7 +2033,7 @@ export default function WorkoutPage() {
 
       {pendingSave && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70" onClick={e => { if (e.target === e.currentTarget) setPendingSave(null); }}>
-          <div className="w-full max-w-md rounded-t-3xl border-t border-teal/25 p-4 space-y-2.5" style={{ background: '#0b1220' }} onClick={e => e.stopPropagation()}>
+          <div className="w-full max-w-md rounded-t-3xl border-t border-teal/25 p-4 space-y-2.5 sheet-safe" style={{ background: '#0b1220' }} onClick={e => e.stopPropagation()}>
             <div>
               <h3 className="text-white font-bold">Exercise save karein?</h3>
               <p className="text-muted text-xs mt-1">{pendingSave.name} · {PART_LABELS[pendingSave.muscle]?.en} ({PART_LABELS[pendingSave.muscle]?.hi})</p>
@@ -1611,6 +2049,28 @@ export default function WorkoutPage() {
             </GhostButton>
           </div>
         </div>
+      )}
+
+      {machineOpen && (
+        <MachineScannerModal
+          onClose={() => setMachineOpen(false)}
+          onToday={(ex) => {
+            const muscle = ex.muscle || bodyPartOf(ex.muscleGroup);
+            quickAdd({ ...ex, name: ex.name, muscle, muscleGroup: ex.muscleGroup || muscle, subMuscle: ex.subMuscle || ex.muscleGroup || '', equipment: ex.equipment || 'machine', trackingType: ex.trackingType || 'WEIGHT_REPS', images: [] });
+          }}
+          onSave={(ex) => rememberExercise({
+            name: ex.name,
+            muscle: ex.muscle || bodyPartOf(ex.muscleGroup),
+            muscleGroup: ex.muscleGroup || 'Chest',
+            subMuscle: ex.subMuscle || ex.muscleGroup || '',
+            equipment: ex.equipment || 'machine',
+            primaryMuscles: ex.muscleGroup ? [ex.muscleGroup] : [],
+            secondaryMuscles: [],
+            trackingType: ex.trackingType || 'WEIGHT_REPS',
+            notes: ex.setupTip || '',
+            sets: 3, reps: 8, rest: 90,
+          })}
+        />
       )}
 
       {detail && (
