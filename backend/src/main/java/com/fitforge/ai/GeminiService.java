@@ -33,7 +33,7 @@ public class GeminiService {
     public GeminiService(RestClient.Builder builder, ObjectMapper mapper, FitnessKnowledgeService knowledge,
                          @Value("${app.gemini.api-key:}") String key,
                          @Value("${app.gemini.base-url:https://generativelanguage.googleapis.com/v1beta}") String baseUrl,
-                         @Value("${app.gemini.model:gemini-3.5-flash}") String model,
+                         @Value("${app.gemini.model:gemini-3.5-flash-lite}") String model,
                          @Value("${app.gemini.vision-model:gemini-3.5-flash-lite}") String visionModel,
                          @Value("${app.gemini.fallback-model:gemini-flash-lite-latest}") String fallbackModel,
                          @Value("${app.gemini.timeout-ms:45000}") long timeoutMs) {
