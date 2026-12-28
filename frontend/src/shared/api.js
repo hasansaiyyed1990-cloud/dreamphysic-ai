@@ -205,7 +205,7 @@ export async function apiUpload(path, { file, token, signal, timeoutMs = 45000, 
 
 let healthWarmAt = 0;
 
-/** Silent backend warm-up so Railway cold starts finish before the user taps Save. */
+/** Silent backend warm-up so Render cold starts finish before the user taps Save. */
 export function warmUpBackend(force = false) {
   const now = Date.now();
   if (!force && now - healthWarmAt < 20000) return;

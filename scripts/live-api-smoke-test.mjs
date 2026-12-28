@@ -9,7 +9,7 @@
  * Exit:  0 = all checks passed, 1 = one or more checks failed.
  */
 
-const DEFAULT_URL = 'https://dreamphysic-ai-production.up.railway.app';
+const DEFAULT_URL = 'https://dreamphysic-ai.onrender.com';
 
 const USE_COLOR = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
 const paint = (code, text) => (USE_COLOR ? `\u001b[${code}m${text}\u001b[0m` : text);

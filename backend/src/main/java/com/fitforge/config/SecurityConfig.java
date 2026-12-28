@@ -29,7 +29,7 @@ import java.util.List;
 
 @Configuration
 public class SecurityConfig {
-    @Value("${app.cors.allowed-origins:https://localhost,http://localhost,capacitor://localhost,ionic://localhost,http://localhost:5173,http://127.0.0.1:5173,https://*.up.railway.app}")
+    @Value("${app.cors.allowed-origins:https://localhost,http://localhost,capacitor://localhost,ionic://localhost,http://localhost:5173,http://127.0.0.1:5173,https://*.onrender.com}")
     private String allowedOrigins;
     private final JwtAuthFilter jwtAuthFilter;
     private final UserDetailsService userDetailsService;
