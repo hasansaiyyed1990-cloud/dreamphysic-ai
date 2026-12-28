@@ -3,7 +3,8 @@ WORKDIR /workspace
 COPY pom.xml .
 COPY src ./src
 COPY maven-settings.xml .
-RUN mvn -B -s maven-settings.xml -DskipTests package
+COPY .mvn .mvn
+RUN mvn -B -DskipTests package
 
 FROM eclipse-temurin:21-jre
 WORKDIR /app

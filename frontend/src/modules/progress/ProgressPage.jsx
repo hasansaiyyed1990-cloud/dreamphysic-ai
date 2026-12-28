@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { TrendingUp, Camera, Plus, Scale, ChevronRight, Award, AlertCircle } from 'lucide-react';
+import { TrendingUp, Camera, Plus, Scale, Award, AlertCircle, Dumbbell, HeartPulse, CalendarDays } from 'lucide-react';
 import { api } from '../../shared/api.js';
 import { GlassCard, TealButton, PurpleButton, Spinner, ErrorMsg, Badge, CircularProgress, Divider, ContentEmptyState, ScienceTooltip } from '../../shared/ui.jsx';
 import { getLocalIstDateString } from '../../shared/date.js';
@@ -20,6 +20,76 @@ function validStrengthPrs(sessions) {
     }
   }
   return [...best.values()];
+}
+
+function dateOnly(value) { return String(value || '').slice(0, 10); }
+function shiftDate(value, days) {
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+function progressBounds(period) {
+  const today = getLocalIstDateString();
+  if (period === 'day') return { from: today, to: today, previousFrom: shiftDate(today, -1), previousTo: shiftDate(today, -1), label: 'Aaj vs Kal' };
+  if (period === 'week') {
+    const [y, m, d] = today.split('-').map(Number);
+    const day = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    const monday = shiftDate(today, -(day + 6) % 7);
+    return { from: monday, to: shiftDate(monday, 6), previousFrom: shiftDate(monday, -7), previousTo: shiftDate(monday, -1), label: 'Is hafte vs pichhla hafta' };
+  }
+  const [year, month] = today.split('-').map(Number);
+  const from = `${year}-${String(month).padStart(2, '0')}-01`;
+  const previousMonth = month === 1 ? 12 : month - 1;
+  const previousYear = month === 1 ? year - 1 : year;
+  const previousFrom = `${previousYear}-${String(previousMonth).padStart(2, '0')}-01`;
+  const previousLastDay = new Date(Date.UTC(previousYear, previousMonth, 0)).getUTCDate();
+  return { from, to: today, previousFrom, previousTo: `${previousYear}-${String(previousMonth).padStart(2, '0')}-${String(previousLastDay).padStart(2, '0')}`, label: 'Is mahine vs pichhla mahina' };
+}
+function workoutDate(session) { return dateOnly(session?.sessionDate || session?.sets?.[0]?.workoutDate); }
+function setVolume(rows) { return rows.reduce((sum, row) => sum + (Number(row.weightKg) || 0) * (Number(row.reps) || 0), 0); }
+function maxWeight(rows) { return rows.reduce((max, row) => Math.max(max, Number(row.weightKg) || 0), 0); }
+function totalReps(rows) { return rows.reduce((sum, row) => sum + (Number(row.reps) || 0), 0); }
+function sessionGroups(sessions) {
+  const byMuscle = new Map();
+  for (const session of sessions || []) {
+    const day = workoutDate(session);
+    for (const row of session.sets || []) {
+      if (row.completed === false || String(row.setType || '').toUpperCase() === 'WARMUP' || String(row.setType || '').toUpperCase() === 'W') continue;
+      const muscle = row.subMuscle || row.muscleGroup || 'Muscle not tagged';
+      const key = `${muscle}::${String(row.exerciseName || '').toLowerCase()}`;
+      const group = byMuscle.get(key) || { muscle, exerciseName: row.exerciseName || 'Exercise', byDay: new Map() };
+      const rows = group.byDay.get(day) || [];
+      rows.push(row);
+      group.byDay.set(day, rows);
+      byMuscle.set(key, group);
+    }
+  }
+  return [...byMuscle.values()].map(group => ({ ...group, days: [...group.byDay.entries()].sort(([a], [b]) => b.localeCompare(a)) }));
+}
+function paceText(value) {
+  const pace = Number(value);
+  if (!Number.isFinite(pace) || pace <= 0) return '—';
+  const minutes = Math.floor(pace);
+  return `${minutes}:${String(Math.round((pace - minutes) * 60)).padStart(2, '0')} /km`;
+}
+function deltaText(current, previous, unit, decimals = 0) {
+  if (current == null || previous == null) return 'Comparison not available yet';
+  const delta = Number(current) - Number(previous);
+  if (Math.abs(delta) < 10 ** -decimals / 2) return 'Pichhli baar jaisa hi';
+  return `${delta > 0 ? '+' : ''}${delta.toFixed(decimals)} ${unit} vs pichhli baar`;
+}
+function strengthDeltaText(currentRows, previousRows) {
+  if (!previousRows?.length) return 'Pehli logged comparison';
+  const signature = rows => rows.slice().sort((a, b) => a.setNumber - b.setNumber).map(row => `${row.weightKg}x${row.reps}`).join('|');
+  if (signature(currentRows) === signature(previousRows)) return 'Pichhli entry jaisa hi';
+  const kg = maxWeight(currentRows) - maxWeight(previousRows);
+  const reps = totalReps(currentRows) - totalReps(previousRows);
+  const volume = setVolume(currentRows) - setVolume(previousRows);
+  const parts = [];
+  if (Math.abs(kg) >= 0.05) parts.push(`${kg > 0 ? '+' : ''}${kg.toFixed(1)} kg`);
+  if (reps !== 0) parts.push(`${reps > 0 ? '+' : ''}${reps} reps`);
+  if (Math.abs(volume) >= 0.5) parts.push(`${volume > 0 ? '+' : ''}${Math.round(volume)} kg volume`);
+  if (!parts.length) return 'Sets ka pattern badla';
+  return `${parts.join(' · ')} vs pichhli entry`;
 }
 
 function WeightChart({ data }) {
@@ -64,6 +134,9 @@ export default function ProgressPage() {
   const [photos, setPhotos] = useState([]);
   const [privatePhotos, setPrivatePhotos] = useState([]);
   const [prs, setPrs] = useState([]);
+  const [workoutSessions, setWorkoutSessions] = useState([]);
+  const [cardioSessions, setCardioSessions] = useState([]);
+  const [comparisonPeriod, setComparisonPeriod] = useState('day');
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -80,17 +153,19 @@ export default function ProgressPage() {
     loadControllerRef.current = controller;
     setLoading(true);
     try {
-      const [w, ph, p, a] = await Promise.allSettled([
+      const [w, ph, p, a, cardio] = await Promise.allSettled([
         api(`/progress/weight?from=${getLocalIstDateString(new Date(Date.now() - 90 * 24 * 60 * 60 * 1000))}&to=${getLocalIstDateString()}`, { signal: controller.signal }),
         api('/progress/physique', { signal: controller.signal }),
         api('/workouts', { signal: controller.signal }),
         api('/progress/alerts', { signal: controller.signal }),
+        api('/cardio', { signal: controller.signal }),
       ]);
       if (controller.signal.aborted) return;
       if (w.status === 'fulfilled') setWeights(w.value || []);
       if (ph.status === 'fulfilled') setPhotos(ph.value || []);
-      if (p.status === 'fulfilled') setPrs(validStrengthPrs(p.value));
+      if (p.status === 'fulfilled') { setWorkoutSessions(Array.isArray(p.value) ? p.value : []); setPrs(validStrengthPrs(p.value)); }
       if (a.status === 'fulfilled') setAlerts(a.value || []);
+      if (cardio.status === 'fulfilled') setCardioSessions(Array.isArray(cardio.value) ? cardio.value : []);
       try {
         const privateEntries = await listPrivateImages('physique');
         if (!controller.signal.aborted) {
@@ -146,6 +221,14 @@ export default function ProgressPage() {
   const firstWeight = weights[0]?.weightKg;
   const change = latestWeight && firstWeight ? (latestWeight - firstWeight).toFixed(1) : null;
   const validPrs = prs;
+  const bounds = progressBounds(comparisonPeriod);
+  const inRange = (value, from, to) => value >= from && value <= to;
+  const currentStrengthProgress = sessionGroups(workoutSessions.filter(session => inRange(workoutDate(session), bounds.from, bounds.to)));
+  const previousStrengthProgress = sessionGroups(workoutSessions.filter(session => inRange(workoutDate(session), bounds.previousFrom, bounds.previousTo)));
+  const previousStrengthByExercise = new Map(previousStrengthProgress.map(group => [`${group.muscle}::${group.exerciseName.toLowerCase()}`, group]));
+  const currentCardio = cardioSessions.filter(session => inRange(dateOnly(session.sessionDate), bounds.from, bounds.to)).sort((a, b) => String(a.sessionDate).localeCompare(String(b.sessionDate)));
+  const previousCardio = cardioSessions.filter(session => inRange(dateOnly(session.sessionDate), bounds.previousFrom, bounds.previousTo)).sort((a, b) => String(a.sessionDate).localeCompare(String(b.sessionDate)));
+  const lastCardioBefore = (session) => cardioSessions.filter(row => String(row.sessionDate || '') < String(session.sessionDate || '')).sort((a, b) => String(b.sessionDate).localeCompare(String(a.sessionDate)))[0];
 
   if (loading) return <div className="flex items-center justify-center min-h-[80vh]"><Spinner size={36} /></div>;
 
@@ -157,6 +240,52 @@ export default function ProgressPage() {
       </div>
 
       <ErrorMsg message={error} onDismiss={() => setError('')} />
+
+      <GlassCard>
+        <div className="flex items-center gap-2 mb-3"><CalendarDays size={16} className="text-teal"/><div><h3 className="font-semibold text-white">Your training progress</h3><p className="text-muted text-[10px]">Saved Workout aur Cardio logs se · {bounds.label}</p></div></div>
+        <div className="grid grid-cols-3 gap-2 mb-3">
+          {[['day', 'Day · Din'], ['week', 'Week · Hafta'], ['month', 'Month · Mahina']].map(([key, label]) => <button key={key} type="button" onClick={() => setComparisonPeriod(key)} className={`min-h-11 rounded-xl border px-2 text-[11px] font-semibold ${comparisonPeriod === key ? 'border-teal/50 bg-teal/10 text-teal' : 'border-white/10 bg-white/[0.03] text-muted'}`}>{label}</button>)}
+        </div>
+
+        <div className="rounded-xl bg-white/[0.03] border border-white/5 p-3 mb-3">
+          <div className="flex items-center gap-2 mb-2"><Dumbbell size={14} className="text-purple"/><h4 className="text-white text-sm font-semibold">Body-part strength</h4></div>
+          {currentStrengthProgress.length === 0 ? <p className="text-muted text-xs">Is period mein workout set save nahi hua. Workout complete karoge to har exercise ka pichhle record se comparison yahan aayega.</p> : <div className="space-y-3">
+            {currentStrengthProgress.map((group, index) => {
+              const [latestDate, latestSets] = group.days[0] || [];
+              const priorGroup = previousStrengthByExercise.get(`${group.muscle}::${group.exerciseName.toLowerCase()}`);
+              const [previousDate, previousSets] = priorGroup?.days[0] || [];
+              return <div key={`${group.muscle}-${group.exerciseName}-${index}`} className="border-t border-white/5 pt-2 first:border-0 first:pt-0">
+                <p className="text-teal text-[10px] font-bold uppercase tracking-wide">{group.muscle}</p>
+                <div className="flex items-start justify-between gap-2"><div className="min-w-0"><p className="text-white text-xs font-semibold truncate">{group.exerciseName}</p><p className="text-muted text-[10px]">{latestDate || 'Date unavailable'} · {latestSets?.length || 0} sets · {totalReps(latestSets || [])} reps · {Math.round(setVolume(latestSets || [])).toLocaleString()} kg volume</p></div><span className="text-gold text-[10px] font-semibold text-right">{strengthDeltaText(latestSets || [], previousSets)}</span></div>
+                <p className="text-white/75 text-[10px] mt-1">{(latestSets || []).slice().sort((a,b) => a.setNumber-b.setNumber).map(row => `Set ${row.setNumber}: ${row.weightKg} kg × ${row.reps}`).join(' · ')}</p>
+                {previousSets && <p className="text-muted text-[10px] mt-0.5">Pichhli entry ({previousDate}): {previousSets.slice().sort((a,b) => a.setNumber-b.setNumber).map(row => `${row.weightKg} kg × ${row.reps}`).join(' · ')}</p>}
+              </div>;
+            })}
+          </div>}
+        </div>
+
+        <div className="rounded-xl bg-white/[0.03] border border-white/5 p-3">
+          <div className="flex items-center gap-2 mb-2"><HeartPulse size={14} className="text-teal"/><h4 className="text-white text-sm font-semibold">Cardio · Run progress</h4></div>
+          {currentCardio.length === 0 ? <p className="text-muted text-xs">Is period mein cardio log nahi mila. Cardio screen par run save hote hi distance, time, pace aur estimated calories yahan dikhenge.</p> : <div className="space-y-2">
+            {currentCardio.slice(-8).reverse().map(session => {
+              const previous = lastCardioBefore(session);
+              const dist = Number(session.distanceKm) || 0;
+              const prevDist = previous ? Number(previous.distanceKm) || 0 : null;
+              const cals = session.caloriesBurned == null ? null : Number(session.caloriesBurned);
+              const prevCals = previous?.caloriesBurned == null ? null : Number(previous.caloriesBurned);
+              const pace = Number(session.paceMinPerKm) || (dist > 0 ? Number(session.durationMinutes) / dist : 0);
+              const priorPace = previous ? Number(previous.paceMinPerKm) || ((Number(previous.distanceKm) > 0) ? Number(previous.durationMinutes) / Number(previous.distanceKm) : 0) : 0;
+              const paceDiff = priorPace > 0 && pace > 0 ? pace - priorPace : null;
+              return <div key={session.id || `${session.sessionDate}-${session.activity}`} className="border-t border-white/5 pt-2 first:border-0 first:pt-0">
+                <div className="flex justify-between gap-2"><p className="text-white text-xs font-semibold">{dateOnly(session.sessionDate)} · {(session.activity || 'Cardio').replaceAll('_', ' ')}</p><span className="text-teal text-[10px] font-semibold">{deltaText(dist, prevDist, 'km', 2)}</span></div>
+                <p className="text-white/80 text-[10px]">{Number(dist).toFixed(2)} km in {session.durationMinutes} min · {paceText(pace)} · {cals == null ? 'Calories not logged' : `~${cals} kcal estimate`}</p>
+                {previous && <p className="text-muted text-[10px]">Pichhli run: {Number(previous.distanceKm || 0).toFixed(2)} km · {previous.durationMinutes} min · {paceText(priorPace)} · {paceDiff == null ? 'pace comparison unavailable' : paceDiff < 0 ? `${paceText(Math.abs(paceDiff))} faster` : paceDiff > 0 ? `${paceText(paceDiff)} slower` : 'same pace'} · {prevCals == null ? 'calories not logged' : `~${prevCals} kcal`}{cals != null && prevCals != null ? ` · burn ${deltaText(cals, prevCals, 'kcal')}` : ''}</p>}
+              </div>;
+            })}
+          </div>}
+          {previousCardio.length > 0 && currentCardio.length === 0 && <p className="text-muted text-[10px] mt-2">Pichhle period mein {previousCardio.length} cardio {previousCardio.length === 1 ? 'session' : 'sessions'} saved the.</p>}
+        </div>
+      </GlassCard>
 
       {alerts.slice(0, 2).map((a, i) => (
         <div key={i} className="p-3 rounded-xl bg-gold/10 border border-gold/20 text-gold text-xs flex items-center gap-2">

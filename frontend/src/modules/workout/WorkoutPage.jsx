@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, memo, useRef } from 'react';
 import {
-  Dumbbell, Plus, Play, Check, X, ChevronDown, ChevronUp, History, Search,
+  Dumbbell, Plus, Play, Check, X, ChevronDown, ChevronUp, History, Search, CalendarDays,
   Flame, TrendingUp, Trash2, Star, Pencil,
 } from 'lucide-react';
 import { api, apiUpload } from '../../shared/api.js';
@@ -16,6 +16,12 @@ import { registerBackHandler } from '../../shared/backButton.js';
 import { popularForTab } from './popularExercises.js';
 
 const SPLITS = ['Push', 'Pull', 'Legs', 'Upper', 'Lower', 'Full Body', 'Arms', 'Chest & Tri', 'Back & Bi', 'Home Gym'];
+const WEEK_DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+const WEEK_SHORT = { MONDAY: 'Mon', TUESDAY: 'Tue', WEDNESDAY: 'Wed', THURSDAY: 'Thu', FRIDAY: 'Fri', SATURDAY: 'Sat', SUNDAY: 'Sun' };
+function currentIstWeekday() {
+  const name = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'Asia/Kolkata' }).format(new Date()).toUpperCase();
+  return name === 'TUESDAY' ? 'TUESDAY' : WEEK_DAYS.includes(name) ? name : 'MONDAY';
+}
 
 // Library muscle groups mapped to the body parts a lifter actually trains.
 const MUSCLE_TABS = [
@@ -639,6 +645,11 @@ export default function WorkoutPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [tab, setTab] = useState('today'); // today | exercises | history
+  const [weeklyPlan, setWeeklyPlan] = useState([]);
+  const [selectedPlanDay, setSelectedPlanDay] = useState(currentIstWeekday);
+  const [editingWeekPlan, setEditingWeekPlan] = useState(false);
+  const [weekFocusDraft, setWeekFocusDraft] = useState('');
+  const [weekPlanDraft, setWeekPlanDraft] = useState('');
   const [muscleTab, setMuscleTab] = useState('Chest');
   const [selectedSubMuscle, setSelectedSubMuscle] = useState('');
   const [query, setQuery] = useState('');
@@ -704,7 +715,7 @@ export default function WorkoutPage() {
     loadControllerRef.current = controller;
     setLoading(true);
     try {
-      const [sess, lib, custom, routine, pr, sectionResult] = await Promise.allSettled([
+      const [sess, lib, custom, routine, pr, sectionResult, week] = await Promise.allSettled([
         api('/workouts', { signal: controller.signal }),
         // Library 1.7 MB ka hai; slow network/cold start par timeout badha rakha hai.
         api('/workouts/library', { signal: controller.signal, timeoutMs: 60000 }),
@@ -712,6 +723,7 @@ export default function WorkoutPage() {
         api('/workouts/routines', { signal: controller.signal }),
         api('/workouts/records', { signal: controller.signal }),
         api('/workouts/sections', { signal: controller.signal }),
+        api('/timetable/weekly', { signal: controller.signal }),
       ]);
       if (controller.signal.aborted) return;
       if (sess.status === 'fulfilled') setSessions(Array.isArray(sess.value) ? sess.value : []);
@@ -720,6 +732,7 @@ export default function WorkoutPage() {
       if (routine.status === 'fulfilled') setSavedRoutines(Array.isArray(routine.value) ? routine.value : []);
       if (pr.status === 'fulfilled') setRecords(Array.isArray(pr.value) ? pr.value : []);
       if (sectionResult.status === 'fulfilled') setSections(Array.isArray(sectionResult.value) ? sectionResult.value : []);
+      if (week.status === 'fulfilled') setWeeklyPlan(Array.isArray(week.value) ? week.value : []);
       // Library fail ho to bhi page chalta rahe (built-in exercises available hain).
       if (sess.status === 'rejected') setError(sess.reason?.message || 'Could not load workout data');
     } catch (e) {
@@ -735,6 +748,27 @@ export default function WorkoutPage() {
     const name = newSectionName.trim(); if (!name) return;
     try { const created=await api('/workouts/sections',{method:'POST',body:{name}}); setSections(prev=>[...prev,created]); setNewSectionName(''); }
     catch(e){setError(e.message);}
+  }
+  const selectedWeekPlan = weeklyPlan.find(day => day.day === selectedPlanDay) || { day: selectedPlanDay, focus: 'Rest', plan: '', express20: false };
+  function beginEditWeekPlan() {
+    setWeekFocusDraft(selectedWeekPlan.focus || 'Rest');
+    setWeekPlanDraft(selectedWeekPlan.plan || '');
+    setEditingWeekPlan(true);
+  }
+  async function saveWeekPlan() {
+    if (!weekFocusDraft.trim()) { setError('Day ka focus likho, jaise Chest + Triceps ya Rest.'); return; }
+    try {
+      const saved = await api(`/timetable/weekly/${selectedPlanDay.toLowerCase()}`, { method: 'PUT', body: { focus: weekFocusDraft.trim(), plan: weekPlanDraft.trim(), express20: Boolean(selectedWeekPlan.express20) } });
+      setWeeklyPlan(current => [...current.filter(day => day.day !== selectedPlanDay), saved].sort((a, b) => WEEK_DAYS.indexOf(a.day) - WEEK_DAYS.indexOf(b.day)));
+      setEditingWeekPlan(false);
+    } catch (e) { setError(e.message); }
+  }
+  function startScheduledWorkout() {
+    const routine = savedRoutines.find(row => [row.name, row.split].some(value => String(value || '').toLowerCase() === String(selectedWeekPlan.focus || '').toLowerCase()));
+    if (routine) { loadRoutine(routine); return; }
+    const terms = String(selectedWeekPlan.focus || '').split(/[+,&/]/).map(value => value.trim().toLowerCase()).filter(Boolean);
+    const matches = library.filter(ex => terms.some(term => String(ex.muscleGroup || '').toLowerCase().includes(term) || String(ex.name || '').toLowerCase().includes(term) || bodyPartOf(ex.muscleGroup) === term)).slice(0, 6);
+    startSession(selectedWeekPlan.focus || 'Workout', matches.length ? matches : null);
   }
   async function renameSection(id) {
     const name=renameValue.trim(); if(!name)return;
@@ -1451,12 +1485,32 @@ export default function WorkoutPage() {
       </div>
 
       <div className="flex gap-2 overflow-x-auto no-scrollbar">
-        {[['today', 'Today · Aaj'], ['exercises', 'Exercises · List'], ['history', 'History · Purane']].map(([key, label]) => (
+        {[['today', 'Today · Aaj'], ['week', '7-Day Plan'], ['exercises', 'Exercises · List'], ['history', 'History · Purane']].map(([key, label]) => (
           <Chip key={key} label={label} active={tab === key} onClick={() => setTab(key)} />
         ))}
       </div>
 
       <ErrorMsg message={error} onDismiss={() => setError('')} />
+
+      {tab === 'week' && <GlassCard>
+        <div className="flex items-center gap-2 mb-1"><CalendarDays size={17} className="text-teal"/><h3 className="text-white font-semibold">Your 7-day workout plan</h3></div>
+        <p className="text-muted text-[11px] mb-3">Har din ka split alag save hota hai. Aaj ka din IST ke hisaab se highlight hai.</p>
+        <div className="grid grid-cols-7 gap-1.5 mb-4">
+          {WEEK_DAYS.map(day => <button key={day} type="button" onClick={() => { setSelectedPlanDay(day); setEditingWeekPlan(false); }} className={`min-h-11 rounded-xl border text-[10px] font-semibold ${selectedPlanDay === day ? 'border-teal/50 bg-teal/10 text-teal' : 'border-white/10 bg-white/[0.03] text-muted'}`} aria-label={`Show ${day.toLowerCase()} workout`}>{WEEK_SHORT[day]}{day === currentIstWeekday() ? ' ·' : ''}</button>)}
+        </div>
+        {editingWeekPlan ? <div className="space-y-2">
+          <label className="block text-muted text-[11px]">{WEEK_SHORT[selectedPlanDay]} focus<input value={weekFocusDraft} onChange={event => setWeekFocusDraft(event.target.value)} placeholder="Chest + Triceps, Legs, Rest…" className="mt-1 w-full px-3 py-2.5 rounded-xl text-white text-sm outline-none" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}/></label>
+          <label className="block text-muted text-[11px]">Workout notes / exercise order<textarea value={weekPlanDraft} onChange={event => setWeekPlanDraft(event.target.value)} placeholder="Bench press, incline press, triceps pushdown…" rows={3} className="mt-1 w-full px-3 py-2.5 rounded-xl text-white text-sm outline-none resize-y" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}/></label>
+          <div className="flex gap-2"><TealButton onClick={saveWeekPlan} className="flex-1 text-xs">Save this day</TealButton><GhostButton onClick={() => setEditingWeekPlan(false)} className="text-xs">Cancel</GhostButton></div>
+        </div> : <>
+          <div className="rounded-xl bg-white/[0.03] border border-white/5 p-3">
+            <p className="text-teal text-[10px] font-bold uppercase">{WEEK_SHORT[selectedPlanDay]} · {selectedWeekPlan.day === currentIstWeekday() ? 'Today' : selectedWeekPlan.day.toLowerCase()}</p>
+            <p className="text-white text-lg font-bold mt-1">{selectedWeekPlan.focus || 'Rest'}</p>
+            <p className="text-muted text-xs mt-1 whitespace-pre-wrap">{selectedWeekPlan.plan || (selectedWeekPlan.focus === 'Rest' ? 'Recovery day. Light walk optional; rest is part of the plan.' : 'Is din ke exercises ya notes abhi add nahi kiye.')}</p>
+          </div>
+          <div className="flex gap-2 mt-3"><TealButton onClick={startScheduledWorkout} disabled={creating || /^rest$/i.test(selectedWeekPlan.focus || '')} className="flex-1 text-xs">{creating ? 'Starting…' : `Start ${WEEK_SHORT[selectedPlanDay]} workout`}</TealButton><GhostButton onClick={beginEditWeekPlan} className="text-xs">Edit day</GhostButton></div>
+        </>}
+      </GlassCard>}
 
       {tab === 'today' && (
         <>
