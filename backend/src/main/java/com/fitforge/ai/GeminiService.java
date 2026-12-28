@@ -35,7 +35,7 @@ public class GeminiService {
                          @Value("${app.gemini.base-url:https://generativelanguage.googleapis.com/v1beta}") String baseUrl,
                          @Value("${app.gemini.model:gemini-3.5-flash-lite}") String model,
                          @Value("${app.gemini.vision-model:gemini-3.5-flash-lite}") String visionModel,
-                         @Value("${app.gemini.fallback-model:gemini-flash-lite-latest}") String fallbackModel,
+                         @Value("${app.gemini.fallback-model:gemini-3.1-flash-lite}") String fallbackModel,
                          @Value("${app.gemini.timeout-ms:45000}") long timeoutMs) {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(5));
@@ -147,7 +147,7 @@ public class GeminiService {
     }
 
     private static final String UNCLEAR_MACHINE_MESSAGE = "Photo clear nahi aayi — thoda door se photo lein ya niche machine ka naam likhein";
-    private static final String[] MACHINE_SCAN_MODELS = {"gemini-2.5-flash", "gemini-2.0-flash"};
+    private static final String[] MACHINE_SCAN_MODELS = {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"};
 
     /**
      * Gym machine photo/name scan. Tries the 2.5 -> 2.0 flash chain and strips markdown fences
@@ -281,24 +281,28 @@ public class GeminiService {
                 "generationConfig", genConfig);
 
         String primaryModel = modelOverride == null || modelOverride.isBlank() ? model : modelOverride;
-        try {
-            return invokeModel(primaryModel, body);
-        } catch (IllegalStateException known) {
-            throw known;
-        } catch (Exception primaryEx) {
-            LOG.warn("Primary Gemini model {} failed: {}", primaryModel, summarizeGeminiError(primaryEx));
-            if (isRetryableForFallback(primaryEx) && fallbackModel != null && !fallbackModel.isBlank() && !fallbackModel.equals(primaryModel)) {
-                try {
-                    return invokeModel(fallbackModel, body);
-                } catch (IllegalStateException known) {
-                    throw known;
-                } catch (Exception fallbackEx) {
-                    LOG.error("Fallback Gemini model {} also failed: {}", fallbackModel, summarizeGeminiError(fallbackEx));
-                    throw new IllegalStateException("Gemini service is unavailable (" + summarizeGeminiError(fallbackEx) + ")");
-                }
+        List<String> chain = new ArrayList<>();
+        chain.add(primaryModel);
+        if (fallbackModel != null && !fallbackModel.isBlank() && !fallbackModel.equals(primaryModel)) chain.add(fallbackModel);
+        Exception lastEx = null;
+        int attempts = chain.size() + 1; // one delayed retry of the last model for transient 503/timeouts
+        for (int i = 0; i < attempts; i++) {
+            if (i == chain.size()) {
+                if (lastEx == null || !isRetryableForFallback(lastEx)) break;
+                try { Thread.sleep(700L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
             }
-            throw new IllegalStateException("Gemini service is unavailable (" + summarizeGeminiError(primaryEx) + ")");
+            String target = chain.get(Math.min(i, chain.size() - 1));
+            try {
+                return invokeModel(target, body);
+            } catch (IllegalStateException known) {
+                throw known;
+            } catch (Exception ex) {
+                lastEx = ex;
+                LOG.warn("Gemini model {} failed (attempt {}): {}", target, i + 1, summarizeGeminiError(ex));
+                if (i == 0 && chain.size() == 1 && !isRetryableForFallback(ex)) break;
+            }
         }
+        throw new IllegalStateException("Gemini service is unavailable (" + summarizeGeminiError(lastEx) + ")");
     }
 
     private static String summarizeGeminiError(Exception ex) {

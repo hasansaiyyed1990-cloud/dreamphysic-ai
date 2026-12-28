@@ -38,8 +38,7 @@ public class NutritionModuleService {
 
  /** Default slots created for a new account; users can rename, reorder, add or delete them. */
  private static final String[][] DEFAULT_CATEGORIES = {
-  {"Early Morning","06:00"},{"Breakfast","08:30"},{"Mid-Morning Snack","11:00"},{"Lunch","13:30"},
-  {"Evening Snack","17:00"},{"Pre-Workout","18:00"},{"Post-Workout","20:00"},{"Dinner","21:00"},{"Late-Night Snack","23:00"}
+  {"Morning","08:00"},{"Afternoon","13:30"},{"Evening","17:00"},{"Dinner","21:00"}
  };
 
  /** Reference daily amounts used until the user saves their own targets. */
@@ -134,7 +133,7 @@ public class NutritionModuleService {
    .filter(e->e.getMealCategory().equalsIgnoreCase(i.fromCategory().trim())).toList();
   if(source.isEmpty())throw new IllegalArgumentException("Us meal me koi food nahi hai · Nothing to copy");
   for(var e:source){
-   var input=new NutritionModuleDtos.DiaryInput(i.toDate(),i.toCategory(),e.getFoodName(),e.getQuantity(),e.getUnit(),e.getPreparationType(),e.getCalories(),e.getProteinG(),e.getCarbsG(),e.getFatG(),e.getFiberG(),e.getScanConfidence(),parseMicros(e.getMicrosJson()));
+   var input=new NutritionModuleDtos.DiaryInput(i.toDate(),i.toCategory(),e.getFoodName(),e.getQuantity(),e.getUnit(),e.getPreparationType(),e.getCalories(),e.getProteinG(),e.getCarbsG(),e.getFatG(),e.getFiberG(),e.getScanConfidence(),parseMicros(e.getMicrosJson()),e.getLoggedAt(),e.getPhotoUrl(),true);
    diary.save(new FoodDiaryEntry(id,input,e.getMicrosJson()));
   }
   recalcBalance(id,i.toDate());
@@ -147,7 +146,7 @@ public class NutritionModuleService {
   var source=diary.findByUserIdAndEntryDateOrderByLoggedAtAsc(id,i.fromDate());
   if(source.isEmpty())throw new IllegalArgumentException("Us din kuch log nahi hua · Nothing to copy");
   for(var e:source){
-   var input=new NutritionModuleDtos.DiaryInput(i.toDate(),e.getMealCategory(),e.getFoodName(),e.getQuantity(),e.getUnit(),e.getPreparationType(),e.getCalories(),e.getProteinG(),e.getCarbsG(),e.getFatG(),e.getFiberG(),e.getScanConfidence(),parseMicros(e.getMicrosJson()));
+   var input=new NutritionModuleDtos.DiaryInput(i.toDate(),e.getMealCategory(),e.getFoodName(),e.getQuantity(),e.getUnit(),e.getPreparationType(),e.getCalories(),e.getProteinG(),e.getCarbsG(),e.getFatG(),e.getFiberG(),e.getScanConfidence(),parseMicros(e.getMicrosJson()),e.getLoggedAt(),e.getPhotoUrl(),true);
    diary.save(new FoodDiaryEntry(id,input,e.getMicrosJson()));
   }
   recalcBalance(id,i.toDate());
@@ -222,7 +221,7 @@ public class NutritionModuleService {
   try{
    var items=mapper.readValue(f.getItemsJson(),new TypeReference<List<NutritionModuleDtos.FavoriteItemInput>>(){});
    for(var item:items){
-    var in=new NutritionModuleDtos.DiaryInput(date,category,item.foodName(),item.quantity(),item.unit(),item.preparationType(),item.calories(),item.proteinG(),item.carbsG(),item.fatG(),item.fiberG(),null,null);
+    var in=new NutritionModuleDtos.DiaryInput(date,category,item.foodName(),item.quantity(),item.unit(),item.preparationType(),item.calories(),item.proteinG(),item.carbsG(),item.fatG(),item.fiberG(),null,null,null,null,true);
     diary.save(new FoodDiaryEntry(user,in,null));
    }
   }catch(Exception e){throw new IllegalStateException("Favorite meal items could not be read");}
@@ -313,6 +312,24 @@ public class NutritionModuleService {
   int maintenance=m.getMaintenanceCalories();
   double cumulative=byDate.entrySet().stream().mapToDouble(e->maintenance-e.getValue()).sum();
   return missionDto(m,consumed,cumulative);
+ }
+
+ /** Dates that have at least one food logged, newest first. Used by the diet history list. */
+ public List<NutritionModuleDtos.HistoryDay> history(String email,int days,LocalDate from,LocalDate to){
+  Long id=uid(email);
+  LocalDate end=to==null?LocalDate.now(IST):to;
+  LocalDate start=from==null?end.minusDays(Math.max(1,days)-1L):from;
+  if(start.isAfter(end))throw new IllegalArgumentException("startDate must be on or before endDate");
+  if(from==null&&(days<1||days>366))throw new IllegalArgumentException("days must be between 1 and 366");
+  var es=diary.findByUserIdAndEntryDateBetweenOrderByEntryDateAscLoggedAtAsc(id,start,end);
+  Map<LocalDate,List<FoodDiaryEntry>> map=new TreeMap<>(Comparator.reverseOrder());
+  es.forEach(e->map.computeIfAbsent(e.getEntryDate(),k->new ArrayList<>()).add(e));
+  List<NutritionModuleDtos.HistoryDay> out=new ArrayList<>();
+  for(var en:map.entrySet()){
+   double[] t=totals(en.getValue());
+   out.add(new NutritionModuleDtos.HistoryDay(en.getKey(),round1(t[0]),round1(t[1]),round1(t[2]),round1(t[3]),en.getValue().size()));
+  }
+  return out;
  }
 
  public NutritionModuleDtos.Analytics analytics(String email,int days,LocalDate from,LocalDate to){
@@ -427,11 +444,18 @@ public class NutritionModuleService {
  @Transactional public NutritionModuleDtos.MealCategory updateCategory(String email,Long id,NutritionModuleDtos.MealCategoryInput i){
   Long user=uid(email);
   var c=categories.findByIdAndUserId(id,user).orElseThrow(()->new IllegalArgumentException("Meal category not found"));
+  String oldName=c.getName();
   String name=i.name()==null?null:i.name().trim();
   if(name!=null&&!name.equalsIgnoreCase(c.getName())&&categories.existsByUserIdAndNameIgnoreCase(user,name))
    throw new IllegalArgumentException("Ye meal category already hai · Category already exists");
   c.update(name,i.sortOrder(),i.timeLabel());
-  return categoryDto(categories.save(c));
+  var saved=categories.save(c);
+  // Rename must follow the entries; diary rows store the slot name as text.
+  if(name!=null&&!name.isBlank()&&!name.equalsIgnoreCase(oldName)){
+   var all=diary.findByUserIdAndEntryDateBetweenOrderByEntryDateAscLoggedAtAsc(user,LocalDate.of(2000,1,1),LocalDate.of(2100,1,1));
+   all.stream().filter(e->e.getMealCategory().equalsIgnoreCase(oldName)).forEach(e->{e.moveCategory(saved.getName());diary.save(e);});
+  }
+  return categoryDto(saved);
  }
 
  @Transactional public void reorderCategories(String email,NutritionModuleDtos.CategoryReorderInput i){
@@ -559,7 +583,7 @@ public class NutritionModuleService {
  public List<NutritionModuleDtos.Diary> recentDiary(String email,LocalDate from,LocalDate to){return diary.findByUserIdAndEntryDateBetweenOrderByEntryDateAscLoggedAtAsc(uid(email),from,to).stream().map(this::diaryDto).toList();}
 
  private NutritionModuleDtos.Food foodDto(IndianFoodItem f){return new NutritionModuleDtos.Food(f.getId(),f.getName(),f.getCalories(),f.getProteinG(),f.getCarbsG(),f.getFatG(),f.getFiberG(),f.getDefaultUnit(),f.getPreparationType(),f.isCustom(),f.getUserId(),f.getServingGrams(),parseMicros(f.getMicrosJson()));}
- private NutritionModuleDtos.Diary diaryDto(FoodDiaryEntry e){return new NutritionModuleDtos.Diary(e.getId(),e.getUserId(),e.getEntryDate(),e.getLoggedAt(),e.getMealCategory(),e.getFoodName(),e.getQuantity(),e.getUnit(),e.getPreparationType(),e.getCalories(),e.getProteinG(),e.getCarbsG(),e.getFatG(),e.getFiberG(),e.getScanConfidence(),parseMicros(e.getMicrosJson()));}
+ private NutritionModuleDtos.Diary diaryDto(FoodDiaryEntry e){return new NutritionModuleDtos.Diary(e.getId(),e.getUserId(),e.getEntryDate(),e.getLoggedAt(),e.getMealCategory(),e.getFoodName(),e.getQuantity(),e.getUnit(),e.getPreparationType(),e.getCalories(),e.getProteinG(),e.getCarbsG(),e.getFatG(),e.getFiberG(),e.getScanConfidence(),parseMicros(e.getMicrosJson()),e.getPhotoUrl());}
  private NutritionModuleDtos.MealCategory categoryDto(MealCategory c){return new NutritionModuleDtos.MealCategory(c.getId(),c.getName(),c.getSortOrder(),c.getTimeLabel(),c.isDefault());}
  private NutritionModuleDtos.Targets targetsDto(NutritionTargets t){return new NutritionModuleDtos.Targets(t.getCalories(),t.getProteinG(),t.getCarbsG(),t.getFatG(),t.getFiberG(),t.getWaterMl(),t.getSodiumMgMax(),t.getSugarGMax(),parseMicros(t.getMicrosJson()));}
 
@@ -627,7 +651,7 @@ public class NutritionModuleService {
  }
 
  private NutritionModuleDtos.DiaryInput calculateFromCatalog(Long id,NutritionModuleDtos.DiaryInput i){
-  if(i.scanConfidence()!=null)return i;
+  if(Boolean.TRUE.equals(i.manual())||i.scanConfidence()!=null)return i;
   boolean customMicros=i.micros()!=null&&!i.micros().isEmpty();
   var f=foods.findFirstByUserIdAndNameIgnoreCase(id,i.foodName()).or(()->foods.findFirstByUserIdIsNullAndNameIgnoreCase(i.foodName())).orElse(null);
   if(f==null)return i;
@@ -637,7 +661,7 @@ public class NutritionModuleService {
   else if(unit.equalsIgnoreCase(f.getDefaultUnit()))grams=i.quantity()*f.getServingGrams();
   else return i;
   double factor=grams/100.0;
-  return new NutritionModuleDtos.DiaryInput(i.entryDate(),i.mealCategory(),i.foodName(),i.quantity(),i.unit(),i.preparationType()==null?f.getPreparationType():i.preparationType(),f.getCalories()*factor,f.getProteinG()*factor,f.getCarbsG()*factor,f.getFatG()*factor,f.getFiberG()*factor,null,customMicros?i.micros():scaleMicros(parseMicros(f.getMicrosJson()),factor));
+  return new NutritionModuleDtos.DiaryInput(i.entryDate(),i.mealCategory(),i.foodName(),i.quantity(),i.unit(),i.preparationType()==null?f.getPreparationType():i.preparationType(),f.getCalories()*factor,f.getProteinG()*factor,f.getCarbsG()*factor,f.getFatG()*factor,f.getFiberG()*factor,null,customMicros?i.micros():scaleMicros(parseMicros(f.getMicrosJson()),factor),i.loggedAt(),i.photoUrl(),i.manual());
  }
 
  /** Meal slots are user-defined, so validation checks the user's own list. */

@@ -3,16 +3,18 @@ import { createPortal } from 'react-dom';
 import {
   Utensils, Camera, Search, Plus, Trash2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
   Droplets, Pencil, Copy, Download, Sparkles, Settings2, X, Check, AlertTriangle, ListPlus, Repeat,
+  Image as ImageIcon, Clock,
 } from 'lucide-react';
 import { api, apiUpload } from '../../shared/api.js';
 import { GlassCard, TealButton, GhostButton, Spinner, ErrorMsg, Badge, Chip, CircularProgress, ContentEmptyState } from '../../shared/ui.jsx';
 import { getLocalDateStr, getLocalIstDateString } from '../../shared/date.js';
 import { registerBackHandler } from '../../shared/backButton.js';
+import { compressImageToDataUrl } from '../../shared/image.js';
 
 const TABS = [
   ['today', 'Today · Aaj'],
-  ['micros', 'Nutrients'],
   ['history', 'History'],
+  ['micros', 'Nutrients'],
   ['scan', 'Scan'],
 ];
 
@@ -39,6 +41,15 @@ const STATUS_META = {
   NO_DATA: { label: 'Data unavailable', color: 'muted' },
 };
 
+/** Quick-add slots offered when a user does not have them yet. */
+const SUGGESTED_SLOTS = [
+  ['Morning', '08:00'], ['Afternoon', '13:30'], ['Evening', '17:00'], ['Dinner', '21:00'],
+];
+
+const EMPTY_QUICK = { name: '', calories: '', proteinG: '', carbsG: '', fatG: '', fiberG: '' };
+const EMPTY_CUSTOM = { name: '', defaultUnit: 'g', servingGrams: 100, calories: '', proteinG: '', carbsG: '', fatG: '', fiberG: '', micros: {} };
+const inputStyle = { background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' };
+
 const fmt = (n, digits = 0) => {
   const v = Number(n || 0);
   return digits ? v.toFixed(digits).replace(/\.0$/, '') : String(Math.round(v));
@@ -57,7 +68,77 @@ const dateLabel = (iso) => {
   if (iso === shiftDate(today, 1)) return 'Kal (aage) · Tomorrow';
   return new Date(`${iso}T00:00:00`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
 };
+/** 23/12/2026 · Wednesday (sirf date aur din). */
+const prettyDate = (iso) => {
+  if (!iso) return '';
+  const d = new Date(`${iso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return iso;
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const weekday = d.toLocaleDateString('en-IN', { weekday: 'long' });
+  return `${dd}/${mm}/${d.getFullYear()} · ${weekday}`;
+};
+/** "2026-12-27T16:05:00" → "4:05 PM". Server IST me time save karta hai. */
+const formatTime = (iso) => {
+  const m = String(iso || '').match(/T(\d{2}):(\d{2})/);
+  if (!m) return '';
+  let h = Number(m[1]);
+  const ap = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${h}:${m[2]} ${ap}`;
+};
 const titleCase = (s) => String(s || '').toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
+
+function FoodPhoto({ src, size = 'w-10 h-10' }) {
+  if (src) {
+    return <img src={src} alt="" className={`${size} rounded-lg object-cover border border-white/10 shrink-0`} />;
+  }
+  return (
+    <div className={`${size} rounded-lg bg-white/5 border border-white/10 flex items-center justify-center shrink-0`}>
+      <Utensils size={14} className="text-muted" />
+    </div>
+  );
+}
+
+function EntryRow({ e, onDelete, busy }) {
+  const time = formatTime(e.loggedAt);
+  return (
+    <div className="flex items-center gap-2.5 py-2 border-b border-white/5 last:border-0">
+      <FoodPhoto src={e.photoUrl} />
+      <div className="flex-1 min-w-0">
+        <p className="text-white text-xs font-semibold truncate">{e.foodName}</p>
+        <p className="text-muted text-[10px]">
+          {time ? `${time} · ` : ''}{fmt(e.calories)} kcal · P {fmt(e.proteinG, 1)} g{e.carbsG ? ` · C ${fmt(e.carbsG, 1)} g` : ''}{e.fatG ? ` · F ${fmt(e.fatG, 1)} g` : ''}
+        </p>
+      </div>
+      <button
+        onClick={() => onDelete(e.id)}
+        disabled={busy}
+        aria-label={`Delete ${e.foodName}`}
+        className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center shrink-0 disabled:opacity-50"
+      >
+        <Trash2 size={11} className="text-muted" />
+      </button>
+    </div>
+  );
+}
+
+function SlotTotals({ items }) {
+  const kcal = items.reduce((s, e) => s + Number(e.calories || 0), 0);
+  const protein = items.reduce((s, e) => s + Number(e.proteinG || 0), 0);
+  return (
+    <div className="flex gap-2">
+      <div className="flex-1 text-center py-2 rounded-xl bg-teal/10 border border-teal/20">
+        <p className="text-teal tab-num text-base font-bold">{fmt(kcal)}</p>
+        <p className="text-muted text-[10px]">Total calories (kcal)</p>
+      </div>
+      <div className="flex-1 text-center py-2 rounded-xl bg-teal/10 border border-teal/20">
+        <p className="text-teal tab-num text-base font-bold">{fmt(protein, 1)} g</p>
+        <p className="text-muted text-[10px]">Total protein</p>
+      </div>
+    </div>
+  );
+}
 
 function ProgressRow({ label, value, target, unit, inverse = false, hint }) {
   const pct = target > 0 ? Math.min(100, (value / target) * 100) : 0;
@@ -99,22 +180,28 @@ export default function DietPage() {
   const [favorites, setFavorites] = useState([]);
   const [analytics, setAnalytics] = useState(null);
   const [analyticsDays, setAnalyticsDays] = useState(30);
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [openMeals, setOpenMeals] = useState({});
+  const [slotOpen, setSlotOpen] = useState(null); // category object whose detail sheet is open (Today)
 
   // Add-food sheet
-  const [addFor, setAddFor] = useState(null); // category name
-  const [addTab, setAddTab] = useState('search');
+  const [addCtx, setAddCtx] = useState(null); // { date, category }
+  const [addTab, setAddTab] = useState('quick'); // quick | search | custom
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
   const [pick, setPick] = useState(null);
   const [amount, setAmount] = useState({ mode: 'g', value: 100 });
-  const [quick, setQuick] = useState({ name: '', calories: '', proteinG: '', carbsG: '', fatG: '', fiberG: '' });
-  const [custom, setCustom] = useState({ name: '', defaultUnit: 'g', servingGrams: 100, calories: '', proteinG: '', carbsG: '', fatG: '', fiberG: '', micros: {} });
+  const [quick, setQuick] = useState(EMPTY_QUICK);
+  const [addTime, setAddTime] = useState('');
+  const [addPhoto, setAddPhoto] = useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [custom, setCustom] = useState(EMPTY_CUSTOM);
   const [foodEdit, setFoodEdit] = useState(null); // user ke apne custom food ka edit form
+  const addCamRef = useRef(null);
+  const addGalRef = useRef(null);
 
   // Meals + targets editors
   const [catEditor, setCatEditor] = useState(null); // {id?, name, timeLabel}
@@ -122,7 +209,17 @@ export default function DietPage() {
   const [targetsOpen, setTargetsOpen] = useState(false);
   const [targetDraft, setTargetDraft] = useState(null);
   const [dialog, setDialog] = useState(null); // in-app prompt/confirm (WebView me window.prompt kaam nahi karta)
-  const sheetOpen = Boolean(addFor || categoriesOpen || targetsOpen || dialog);
+
+  // History (date → slot → items)
+  const [histDays, setHistDays] = useState(30);
+  const [historyDays, setHistoryDays] = useState(null);
+  const [histLoading, setHistLoading] = useState(false);
+  const [histDate, setHistDate] = useState(null);
+  const [histDay, setHistDay] = useState(null);
+  const [histDayLoading, setHistDayLoading] = useState(false);
+  const [histSlot, setHistSlot] = useState(null);
+
+  const sheetOpen = Boolean(addCtx || slotOpen || categoriesOpen || targetsOpen || dialog);
 
   // Sheet khuli ho to peeche ka page scroll lock karo (phone par sheet ke saath page hilta tha).
   useEffect(() => {
@@ -132,15 +229,24 @@ export default function DietPage() {
     return () => { document.body.style.overflow = prev; };
   }, [sheetOpen]);
 
+  const closeHistDate = useCallback(() => {
+    setHistDate(null);
+    setHistSlot(null);
+    setHistDay(null);
+  }, []);
+
   // Android hardware Back closes the top-most sheet/dialog first.
   useEffect(() => registerBackHandler(() => {
     if (dialog) { const onCancel = dialog.onCancel; setDialog(null); if (typeof onCancel === 'function') onCancel(); return true; }
     if (foodEdit) { setFoodEdit(null); return true; }
-    if (addFor) { setAddFor(null); return true; }
+    if (addCtx) { setAddCtx(null); setPick(null); return true; }
+    if (slotOpen) { setSlotOpen(null); return true; }
     if (categoriesOpen) { setCategoriesOpen(false); return true; }
     if (targetsOpen) { setTargetsOpen(false); return true; }
+    if (tab === 'history' && histSlot) { setHistSlot(null); return true; }
+    if (tab === 'history' && histDate) { closeHistDate(); return true; }
     return false;
-  }), [dialog, foodEdit, addFor, categoriesOpen, targetsOpen]);
+  }), [dialog, foodEdit, addCtx, slotOpen, categoriesOpen, targetsOpen, tab, histSlot, histDate, closeHistDate]);
 
   // Scan
   const scanRef = useRef(null); // camera
@@ -151,6 +257,7 @@ export default function DietPage() {
   const [scanItems, setScanItems] = useState([]);
   const [scanCategory, setScanCategory] = useState('');
   const [scanPreview, setScanPreview] = useState('');
+  const [scanPhotoData, setScanPhotoData] = useState('');
 
   // The captured photo's object URL lives only as long as that scan (previous one is released).
   useEffect(() => () => { if (scanPreview) URL.revokeObjectURL(scanPreview); }, [scanPreview]);
@@ -191,8 +298,43 @@ export default function DietPage() {
   }, []);
 
   useEffect(() => {
-    if (tab === 'history') loadAnalytics(analyticsDays);
-  }, [tab, analyticsDays, loadAnalytics]);
+    if (tab === 'history' && analyticsOpen) loadAnalytics(analyticsDays);
+  }, [tab, analyticsOpen, analyticsDays, loadAnalytics]);
+
+  const loadHistory = useCallback(async (days) => {
+    setHistLoading(true);
+    try {
+      const rows = await api(`/nutrition/history?days=${days}`);
+      setHistoryDays(Array.isArray(rows) ? rows : []);
+    } catch (e) {
+      setError(e.message);
+      setHistoryDays([]);
+    } finally {
+      setHistLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'history' && !histDate) loadHistory(histDays);
+  }, [tab, histDays, histDate, loadHistory]);
+
+  const reloadHistDay = useCallback(async (iso) => {
+    try {
+      const d = await api(`/nutrition/diary/${iso}`);
+      setHistDay(d);
+    } catch (e) { setError(e.message); }
+  }, []);
+
+  async function openHistDate(iso) {
+    setHistDate(iso);
+    setHistSlot(null);
+    setHistDay(null);
+    setHistDayLoading(true);
+    try {
+      const d = await api(`/nutrition/diary/${iso}`);
+      setHistDay(d);
+    } catch (e) { setError(e.message); } finally { setHistDayLoading(false); }
+  }
 
   useEffect(() => {
     if (!categories.length) return;
@@ -216,7 +358,6 @@ export default function DietPage() {
   const proteinT = Number(targets?.proteinG || 0);
   const fiberT = Number(targets?.fiberG || hydration?.fiberTargetG || 25);
   const waterT = Number(targets?.waterMl || hydration?.waterGoalMl || 2500);
-  const water = Number(hydration?.waterMl || 0);
   const mealsDone = categories.filter(c => (byCategory.get(c.name.toLowerCase()) || []).length > 0).length;
   const adherence = calTarget > 0 ? Math.min(100, Math.round((Math.min(calEaten, calTarget) / calTarget) * 100)) : 0;
   const proteinPct = proteinT > 0 ? Math.min(100, Math.round((Number(diary?.proteinG || 0) / proteinT) * 100)) : 0;
@@ -228,9 +369,10 @@ export default function DietPage() {
     try { await fn(); } finally { setBusy(false); }
   }
 
-  async function addDiaryEntry(payload) {
-    await api('/nutrition/diary', { method: 'POST', body: { entryDate: date, ...payload } });
+  async function addDiaryEntry(payload, entryDate = date) {
+    await api('/nutrition/diary', { method: 'POST', body: { entryDate, ...payload } });
     await load();
+    if (histDate && entryDate === histDate) await reloadHistDay(entryDate);
   }
 
   async function searchFoods(q) {
@@ -247,8 +389,49 @@ export default function DietPage() {
     return amount.mode === 'g' ? Number(amount.value) || 0 : (Number(amount.value) || 0) * serving;
   }
 
+  function openAdd(ctx) {
+    setAddCtx(ctx);
+    setAddTab('quick');
+    setQuick(EMPTY_QUICK);
+    setQuery('');
+    setResults([]);
+    setPick(null);
+    setFoodEdit(null);
+    setAddTime('');
+    setAddPhoto('');
+    setCustom(EMPTY_CUSTOM);
+  }
+
+  function closeAdd() {
+    setAddCtx(null);
+    setPick(null);
+    setFoodEdit(null);
+  }
+
+  function commonEntryExtras(ctx) {
+    return {
+      loggedAt: addTime ? `${ctx.date}T${addTime}` : undefined,
+      photoUrl: addPhoto || undefined,
+    };
+  }
+
+  async function handleAddPhoto(file) {
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      const url = await compressImageToDataUrl(file, { maxDim: 480, quality: 0.72 });
+      if (url) setAddPhoto(url);
+      else setError('Photo chhoti nahi ho payi — doosri photo try karo');
+    } catch (e) {
+      setError(e.message || 'Photo add nahi hui');
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
+
   async function logPickedFood() {
-    if (!pick) return;
+    if (!pick || !addCtx) return;
+    const ctx = addCtx;
     const mass = gramsFor(pick);
     if (mass <= 0) { setError('Quantity daalein · Enter a quantity'); return; }
     const factor = mass / 100;
@@ -256,7 +439,7 @@ export default function DietPage() {
     Object.entries(pick.micros || {}).forEach(([k, v]) => { if (Number(v)) micros[k] = Number(v) * factor; });
     await run(async () => {
       await addDiaryEntry({
-        mealCategory: addFor,
+        mealCategory: ctx.category,
         foodName: pick.name,
         quantity: amount.mode === 'g' ? Math.round(mass) : Number(amount.value),
         unit: amount.mode === 'g' ? 'g' : (pick.defaultUnit || 'serving'),
@@ -267,17 +450,19 @@ export default function DietPage() {
         fatG: Number(pick.fatG || 0) * factor,
         fiberG: Number(pick.fiberG || 0) * factor,
         micros,
-      });
-      setPick(null);
-      setAddFor(null);
+        ...commonEntryExtras(ctx),
+      }, ctx.date);
+      closeAdd();
     });
   }
 
   async function logQuick() {
+    if (!addCtx) return;
+    const ctx = addCtx;
     if (!quick.name.trim()) { setError('Food ka naam likhein'); return; }
     await run(async () => {
       await addDiaryEntry({
-        mealCategory: addFor,
+        mealCategory: ctx.category,
         foodName: quick.name.trim(),
         quantity: 1,
         unit: 'serving',
@@ -287,13 +472,16 @@ export default function DietPage() {
         carbsG: Number(quick.carbsG) || 0,
         fatG: Number(quick.fatG) || 0,
         fiberG: Number(quick.fiberG) || 0,
-      });
-      setQuick({ name: '', calories: '', proteinG: '', carbsG: '', fatG: '', fiberG: '' });
-      setAddFor(null);
+        manual: true,
+        ...commonEntryExtras(ctx),
+      }, ctx.date);
+      closeAdd();
     });
   }
 
   async function saveCustomFood(alsoLog) {
+    if (!addCtx) return;
+    const ctx = addCtx;
     if (!custom.name.trim()) { setError('Food ka naam likhein'); return; }
     const micros = {};
     Object.entries(custom.micros || {}).forEach(([k, v]) => { if (Number(v)) micros[k] = Number(v); });
@@ -316,7 +504,7 @@ export default function DietPage() {
       if (alsoLog) {
         const factor = (Number(custom.servingGrams) || 100) / 100;
         await addDiaryEntry({
-          mealCategory: addFor,
+          mealCategory: ctx.category,
           foodName: saved.name,
           quantity: Number(custom.servingGrams) || 100,
           unit: 'g',
@@ -327,10 +515,12 @@ export default function DietPage() {
           fatG: Number(saved.fatG || 0) * factor,
           fiberG: Number(saved.fiberG || 0) * factor,
           micros: Object.fromEntries(Object.entries(saved.micros || {}).map(([k, v]) => [k, Number(v) * factor])),
-        });
+          manual: true,
+          ...commonEntryExtras(ctx),
+        }, ctx.date);
       }
-      setCustom({ name: '', defaultUnit: 'g', servingGrams: 100, calories: '', proteinG: '', carbsG: '', fatG: '', fiberG: '', micros: {} });
-      if (alsoLog) setAddFor(null);
+      setCustom(EMPTY_CUSTOM);
+      if (alsoLog) closeAdd();
     });
   }
 
@@ -377,6 +567,14 @@ export default function DietPage() {
     await run(async () => {
       await api(`/nutrition/diary/${id}`, { method: 'DELETE' });
       await load();
+      if (histDate) await reloadHistDay(histDate);
+    });
+  }
+
+  async function addSuggestedSlot(name, timeLabel) {
+    await run(async () => {
+      await api('/nutrition/categories', { method: 'POST', body: { name, timeLabel } });
+      await load();
     });
   }
 
@@ -388,6 +586,7 @@ export default function DietPage() {
       else await api('/nutrition/categories', { method: 'POST', body });
       setCatEditor(null);
       await load();
+      if (histDate) await reloadHistDay(histDate);
     });
   }
 
@@ -402,7 +601,9 @@ export default function DietPage() {
       danger: true,
       onConfirm: () => run(async () => {
         await api(`/nutrition/categories/${cat.id}?moveTo=${target.id}`, { method: 'DELETE' });
+        if (slotOpen?.id === cat.id) setSlotOpen(null);
         await load();
+        if (histDate) await reloadHistDay(histDate);
       }),
     });
   }
@@ -434,7 +635,7 @@ export default function DietPage() {
     });
   }
 
-  function copyMeal(cat) {
+  function copyMeal(cat, forDate = date) {
     setDialog({
       mode: 'prompt',
       title: `Copy "${cat}"`,
@@ -444,8 +645,9 @@ export default function DietPage() {
       onConfirm: async (targetCat) => {
         if (!targetCat?.trim()) return;
         await run(async () => {
-          await api('/nutrition/diary/copy-meal', { method: 'POST', body: { fromDate: date, fromCategory: cat, toDate: date, toCategory: targetCat.trim() } });
+          await api('/nutrition/diary/copy-meal', { method: 'POST', body: { fromDate: forDate, fromCategory: cat, toDate: date, toCategory: targetCat.trim() } });
           await load();
+          if (histDate && forDate === histDate) await reloadHistDay(forDate);
         });
       },
     });
@@ -555,6 +757,8 @@ export default function DietPage() {
     setScanItems([]);
     setError('');
     try { setScanPreview(URL.createObjectURL(file)); } catch { setScanPreview(''); }
+    // Photo ko diary me attach karne ke liye chhota compressed copy bhi rakhte hain.
+    try { setScanPhotoData(await compressImageToDataUrl(file, { maxDim: 640, quality: 0.7 })); } catch { setScanPhotoData(''); }
     try {
       const res = await apiUpload('/ai/meal-scan/upload', { file, timeoutMs: 60000, fields: scanNote.trim() ? { prompt: scanNote.trim() } : undefined });
       setScan(res);
@@ -583,9 +787,10 @@ export default function DietPage() {
   }, { items: 0, calories: 0, proteinG: 0, carbsG: 0, fatG: 0 }), [scanItems]);
 
   // Add-food sheet se seedha scan: jo meal khul rahi thi, wahi scan ka default meal rahegi.
-  function openScanFor(category) {
+  function openScanFor(category, forDate) {
     if (category) setScanCategory(category);
-    setAddFor(null);
+    if (forDate && forDate !== date) setDate(forDate);
+    closeAdd();
     setTab('scan');
   }
 
@@ -597,7 +802,7 @@ export default function DietPage() {
         const base = Number(item.quantityG) || item.grams;
         const factor = base > 0 ? item.grams / base : 1;
         await addDiaryEntry({
-          mealCategory: scanCategory || categories[0]?.name || 'Lunch',
+          mealCategory: scanCategory || categories[0]?.name || 'Morning',
           foodName: item.foodName,
           quantity: Math.round(item.grams),
           unit: 'g',
@@ -608,11 +813,13 @@ export default function DietPage() {
           fatG: Number(item.fatG || 0) * factor,
           fiberG: Number(item.fiberG || 0) * factor,
           scanConfidence: Number.isFinite(Number(item.confidencePercent)) ? Number(item.confidencePercent) / 100 : null,
+          photoUrl: scanPhotoData || undefined,
         });
       }
       setScan(null);
       setScanItems([]);
       setScanPreview('');
+      setScanPhotoData('');
       setTab('today');
       await load();
     });
@@ -646,12 +853,25 @@ export default function DietPage() {
     document.body,
   );
 
+  const historySlotEntries = (histDay?.entries || []).filter(e => String(e.mealCategory || '').toLowerCase() === String(histSlot || '').toLowerCase());
+  const historySlotNames = useMemo(() => {
+    const names = categories.map(c => c.name);
+    const seen = new Set(names.map(n => n.toLowerCase()));
+    for (const e of histDay?.entries || []) {
+      const n = String(e.mealCategory || '').trim();
+      if (n && !seen.has(n.toLowerCase())) { names.push(n); seen.add(n.toLowerCase()); }
+    }
+    return names;
+  }, [categories, histDay]);
+
+  const missingSuggested = SUGGESTED_SLOTS.filter(([name]) => !categories.some(c => c.name.toLowerCase() === name.toLowerCase()));
+
   return (
     <div className="px-4 pt-5 space-y-4 animate-fade-in pb-8">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-white flex items-center gap-2"><Utensils size={22} className="text-teal" /> Diet</h1>
-          <p className="text-muted text-[11px]">Khana, macros aur micronutrients — sab yahin</p>
+          <p className="text-muted text-[11px]">Khana, time, photo aur macros — sab yahin</p>
         </div>
         <div className="flex items-center gap-1.5">
           <button onClick={() => setTab('scan')} aria-label="Scan a meal photo" className="px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-white/80 text-[11px] flex items-center gap-1">
@@ -737,6 +957,50 @@ export default function DietPage() {
             </div>
           </GlassCard>
 
+          <div className="flex gap-2">
+            <GhostButton onClick={() => setCategoriesOpen(true)} className="flex-1 text-xs py-2 flex items-center justify-center gap-1"><ListPlus size={13} /> Slots</GhostButton>
+            <GhostButton onClick={copyDay} className="flex-1 text-xs py-2 flex items-center justify-center gap-1"><Repeat size={13} /> Copy day</GhostButton>
+            <GhostButton onClick={() => setTab('scan')} className="flex-1 text-xs py-2 flex items-center justify-center gap-1"><Camera size={13} /> Scan</GhostButton>
+          </div>
+
+          {categories.length === 0 ? (
+            <div className="text-center py-8 text-muted"><ContentEmptyState section="diet" onAction={() => setCategoriesOpen(true)} /></div>
+          ) : categories.map(cat => {
+            const items = byCategory.get(cat.name.toLowerCase()) || [];
+            const kcal = items.reduce((s, e) => s + Number(e.calories || 0), 0);
+            const prot = items.reduce((s, e) => s + Number(e.proteinG || 0), 0);
+            return (
+              <GlassCard key={cat.id}>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => setSlotOpen(cat)} className="flex-1 flex items-center gap-2.5 text-left min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-teal/10 border border-teal/20 flex items-center justify-center shrink-0">
+                      <Utensils size={15} className="text-teal" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-white text-sm font-semibold">{titleCase(cat.name)}</p>
+                      <p className="text-muted text-[10px]">
+                        {cat.timeLabel ? `${cat.timeLabel} · ` : ''}{items.length} item{items.length === 1 ? '' : 's'} · {fmt(kcal)} kcal · P {fmt(prot, 1)} g
+                      </p>
+                    </div>
+                    <ChevronRight size={14} className="text-muted shrink-0" />
+                  </button>
+                  <button
+                    onClick={() => openAdd({ date, category: cat.name })}
+                    aria-label={`Add food to ${cat.name}`}
+                    className="w-8 h-8 rounded-full bg-teal/10 border border-teal/30 flex items-center justify-center shrink-0"
+                  ><Plus size={14} className="text-teal" /></button>
+                </div>
+                {items.length > 0 && (
+                  <div className="mt-2 flex items-center gap-1.5">
+                    {items.slice(0, 4).map(e => <FoodPhoto key={e.id} src={e.photoUrl} size="w-8 h-8" />)}
+                    {items.length > 4 && <span className="text-muted text-[10px]">+{items.length - 4}</span>}
+                    <span className="text-muted text-[10px] ml-auto">Tap karo foods dekhne ke liye</span>
+                  </div>
+                )}
+              </GlassCard>
+            );
+          })}
+
           {track && (
             <GlassCard accent="teal">
               <div className="flex items-center justify-between">
@@ -821,57 +1085,6 @@ export default function DietPage() {
             </GlassCard>
           )}
 
-          <div className="flex gap-2">
-            <GhostButton onClick={() => setCategoriesOpen(true)} className="flex-1 text-xs py-2 flex items-center justify-center gap-1"><ListPlus size={13} /> Meals</GhostButton>
-            <GhostButton onClick={copyDay} className="flex-1 text-xs py-2 flex items-center justify-center gap-1"><Repeat size={13} /> Copy day</GhostButton>
-            <GhostButton onClick={() => setTab('scan')} className="flex-1 text-xs py-2 flex items-center justify-center gap-1"><Camera size={13} /> Scan</GhostButton>
-          </div>
-
-          {categories.length === 0 ? (
-            <div className="text-center py-8 text-muted"><ContentEmptyState section="diet" onAction={() => setCategoriesOpen(true)} /></div>
-          ) : categories.map(cat => {
-            const items = byCategory.get(cat.name.toLowerCase()) || [];
-            const kcal = items.reduce((s, e) => s + Number(e.calories || 0), 0);
-            const open = openMeals[cat.id] ?? items.length > 0;
-            return (
-              <GlassCard key={cat.id}>
-                <div className="flex items-center gap-2">
-                  <button onClick={() => setOpenMeals(o => ({ ...o, [cat.id]: !open }))} className="flex-1 flex items-center gap-2 text-left">
-                    {open ? <ChevronUp size={14} className="text-muted" /> : <ChevronDown size={14} className="text-muted" />}
-                    <div className="flex-1">
-                      <p className="text-white text-sm font-semibold">{titleCase(cat.name)}</p>
-                      <p className="text-muted text-[10px]">{cat.timeLabel ? `${cat.timeLabel} · ` : ''}{items.length} item{items.length === 1 ? '' : 's'} · {fmt(kcal)} kcal</p>
-                    </div>
-                  </button>
-                  <button onClick={() => { setAddFor(cat.name); setAddTab('search'); setPick(null); setResults([]); }} aria-label={`Add food to ${cat.name}`} className="w-7 h-7 rounded-full bg-teal/10 border border-teal/30 flex items-center justify-center"><Plus size={12} className="text-teal" /></button>
-                </div>
-
-                {open && (
-                  <div className="mt-2">
-                    {items.length === 0 && <p className="text-muted text-[11px] py-1">Kuch add karo — search, quick macros ya photo scan.</p>}
-                    {items.map(e => (
-                      <div key={e.id} className="flex items-center gap-2 py-2 border-b border-white/5 last:border-0">
-                        <div className="flex-1 min-w-0">
-                          <p className="text-white text-xs font-semibold truncate">{e.foodName}</p>
-                          <p className="text-muted text-[10px]">
-                            {fmt(e.quantity, e.quantity % 1 ? 1 : 0)} {e.unit} · {fmt(e.calories)} kcal · P {fmt(e.proteinG, 1)} · C {fmt(e.carbsG, 1)} · F {fmt(e.fatG, 1)}
-                            {e.scanConfidence ? ` · AI ${Math.round(Number(e.scanConfidence) * 100)}%` : ''}
-                          </p>
-                        </div>
-                        <button onClick={() => removeEntry(e.id)} aria-label={`Delete ${e.foodName}`} className="w-6 h-6 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><Trash2 size={11} className="text-muted" /></button>
-                      </div>
-                    ))}
-                    <div className="flex gap-2 mt-2">
-                      <GhostButton onClick={() => copyMeal(cat.name)} className="text-[10px] py-1 px-2 flex items-center gap-1"><Copy size={10} /> Copy</GhostButton>
-                      <GhostButton onClick={() => saveFavoriteMeal(cat.name)} className="text-[10px] py-1 px-2">Save as template</GhostButton>
-                      <GhostButton onClick={() => deleteCategory(cat)} className="text-[10px] py-1 px-2 text-red-300/80">Delete</GhostButton>
-                    </div>
-                  </div>
-                )}
-              </GlassCard>
-            );
-          })}
-
           {favorites.length > 0 && (
             <GlassCard>
               <p className="text-white text-xs font-semibold mb-2 flex items-center gap-1"><Sparkles size={13} className="text-teal" /> Saved meals · Templates</p>
@@ -882,7 +1095,7 @@ export default function DietPage() {
                       <p className="text-white/85 text-xs truncate">{f.mealName}</p>
                       <p className="text-muted text-[10px]">{f.totalCalories} kcal · P {fmt(f.totalProteinG, 1)}</p>
                     </div>
-                    <button onClick={() => logFavorite(f, categories[0]?.name || 'Lunch')} className="px-2 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[10px]">Log</button>
+                    <button onClick={() => logFavorite(f, categories[0]?.name || 'Morning')} className="px-2 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[10px]">Log</button>
                     <button onClick={() => run(async () => { await api(`/nutrition/favorites/${f.id}`, { method: 'DELETE' }); const next = await api('/nutrition/favorites'); setFavorites(Array.isArray(next) ? next : []); })} aria-label="Delete template" className="w-6 h-6 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><Trash2 size={10} className="text-muted" /></button>
                   </div>
                 ))}
@@ -923,58 +1136,126 @@ export default function DietPage() {
       )}
 
       {tab === 'history' && (
-        <>
-          <div className="flex gap-2 overflow-x-auto no-scrollbar">
-            {[7, 30, 90, 180].map(d => <Chip key={d} label={d === 180 ? '6 months' : `${d} days`} active={analyticsDays === d} onClick={() => setAnalyticsDays(d)} />)}
-          </div>
-
-          {!analytics ? <div className="flex justify-center py-10"><Spinner size={26} /></div> : (
+        histDate ? (
+          histSlot ? (
             <>
-              <GlassCard>
-                <div className="flex items-center justify-between mb-2">
-                  <p className="text-white text-sm font-semibold">Average per day</p>
-                  <button onClick={exportCsv} className="px-2 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[10px] flex items-center gap-1"><Download size={10} /> CSV</button>
+              <div className="flex items-center gap-2">
+                <button onClick={() => setHistSlot(null)} aria-label="Back to slots" className="w-8 h-8 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><ChevronLeft size={15} className="text-muted" /></button>
+                <div className="flex-1 min-w-0">
+                  <p className="text-white text-sm font-semibold">{titleCase(histSlot)}</p>
+                  <p className="text-muted text-[11px]">{prettyDate(histDate)}</p>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {[['Calories', analytics.averageCalories, 'kcal'], ['Protein', analytics.averageProteinG, 'g'], ['Carbs', analytics.averageCarbsG, 'g'], ['Fat', analytics.averageFatG, 'g'], ['Fiber', analytics.averageFiberG, 'g'], ['Consistency', analytics.consistencyScore, '%']].map(([label, val, unit]) => (
-                    <div key={label} className="text-center">
-                      <p className="text-teal tab-num text-lg font-bold">{fmt(val, unit === '%' ? 0 : 1)}</p>
-                      <p className="text-muted text-[10px]">{label} ({unit})</p>
-                    </div>
-                  ))}
-                </div>
-                <p className="text-muted text-[10px] mt-2">{analytics.startDate} → {analytics.endDate} · {analytics.missedTargets?.length || 0} days missed a target</p>
-              </GlassCard>
+                <button
+                  onClick={() => openAdd({ date: histDate, category: histSlot })}
+                  className="px-2.5 py-1.5 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[11px] flex items-center gap-1 shrink-0"
+                ><Plus size={12} /> Add food</button>
+              </div>
 
-              <GlassCard>
-                <p className="text-white text-xs font-semibold mb-2">Daily calories</p>
-                <div className="overflow-x-auto no-scrollbar -mx-1 px-1">
-                  <div className="flex items-end gap-1 h-24" style={{ minWidth: `${Math.min(60, (analytics.dailyBreakdown || []).length) * 7}px` }}>
-                    {(analytics.dailyBreakdown || []).slice(-60).map(d => {
-                      const max = Math.max(calTarget, ...analytics.dailyBreakdown.map(x => x.calories || 0), 1);
-                      const h = Math.max(2, Math.round(((d.calories || 0) / max) * 100));
-                      return <div key={d.date} title={`${d.date}: ${fmt(d.calories)} kcal`} className={`w-1.5 shrink-0 rounded-t ${d.calories > calTarget ? 'bg-orange-400' : 'bg-teal/70'}`} style={{ height: `${h}%` }} />;
-                    })}
+              {histDayLoading ? <div className="flex justify-center py-8"><Spinner size={24} /></div> : (
+                <GlassCard>
+                  <SlotTotals items={historySlotEntries} />
+                  <div className="mt-2">
+                    {historySlotEntries.length === 0 && <p className="text-muted text-[11px] py-2">Is slot me koi food nahi hai. Upar "Add food" se daalo.</p>}
+                    {historySlotEntries.map(e => (
+                      <EntryRow key={e.id} e={e} onDelete={removeEntry} busy={busy} />
+                    ))}
                   </div>
+                </GlassCard>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <button onClick={closeHistDate} aria-label="Back to dates" className="w-8 h-8 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><ChevronLeft size={15} className="text-muted" /></button>
+                <div className="flex-1 min-w-0">
+                  <p className="text-white text-sm font-semibold">{prettyDate(histDate)}</p>
+                  <p className="text-muted text-[11px]">Slot chuno</p>
                 </div>
-                <p className="text-muted text-[10px] mt-1">Orange = target se upar · graph side me scroll hota hai</p>
-              </GlassCard>
-
-              <GlassCard>
-                <p className="text-white text-xs font-semibold mb-1">Day by day</p>
-                <div className="max-h-64 overflow-y-auto">
-                  {[...(analytics.dailyBreakdown || [])].reverse().map(d => (
-                    <button key={d.date} onClick={() => { setDate(d.date); setTab('today'); }} className="w-full flex items-center gap-2 py-1.5 border-b border-white/5 last:border-0 text-left">
-                      <span className="text-muted text-[11px] w-24">{d.date}</span>
-                      <span className="text-white/85 text-[11px] flex-1">{fmt(d.calories)} kcal · P {fmt(d.proteinG)}</span>
-                      <span className={`text-[10px] ${d.calorieTargetMet ? 'text-teal' : 'text-orange-400'}`}>{d.calorieTargetMet ? 'On target' : 'Off target'}</span>
+              </div>
+              {histDayLoading ? <div className="flex justify-center py-8"><Spinner size={24} /></div> : (
+                <div className="space-y-2">
+                  {historySlotNames.map(name => (
+                    <button
+                      key={name}
+                      onClick={() => setHistSlot(name)}
+                      className="w-full flex items-center gap-2 p-3.5 rounded-2xl bg-white/5 border border-white/10 text-left"
+                    >
+                      <Utensils size={14} className="text-teal shrink-0" />
+                      <span className="flex-1 text-white text-sm font-semibold">{titleCase(name)}</span>
+                      <ChevronRight size={14} className="text-muted shrink-0" />
                     </button>
                   ))}
                 </div>
-              </GlassCard>
+              )}
             </>
-          )}
-        </>
+          )
+        ) : (
+          <>
+            <div className="flex gap-2 overflow-x-auto no-scrollbar">
+              {[7, 30, 90, 180].map(d => <Chip key={d} label={d === 180 ? '6 months' : `${d} days`} active={histDays === d} onClick={() => setHistDays(d)} />)}
+            </div>
+
+            {histLoading && !historyDays ? <div className="flex justify-center py-10"><Spinner size={26} /></div> : (
+              <div className="space-y-2">
+                {(historyDays || []).length === 0 && (
+                  <GlassCard><p className="text-muted text-xs text-center py-3">Is range me koi diary din nahi hai. Aaj ka khana add karo, phir yahan date dikhegi.</p></GlassCard>
+                )}
+                {(historyDays || []).map(h => (
+                  <button
+                    key={h.date}
+                    onClick={() => openHistDate(h.date)}
+                    className="w-full flex items-center gap-2 p-3.5 rounded-2xl bg-white/5 border border-white/10 text-left"
+                  >
+                    <span className="flex-1 text-white text-sm font-semibold">{prettyDate(h.date)}</span>
+                    <ChevronRight size={14} className="text-muted shrink-0" />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <GlassCard>
+              <button onClick={() => setAnalyticsOpen(v => !v)} className="w-full flex items-center gap-2 text-left">
+                <p className="text-white text-xs font-semibold flex-1">Average & stats</p>
+                {analyticsOpen ? <ChevronUp size={14} className="text-muted" /> : <ChevronDown size={14} className="text-muted" />}
+              </button>
+              {analyticsOpen && (
+                <>
+                  <div className="flex gap-2 overflow-x-auto no-scrollbar mt-2">
+                    {[7, 30, 90, 180].map(d => <Chip key={d} label={d === 180 ? '6 months' : `${d} days`} active={analyticsDays === d} onClick={() => setAnalyticsDays(d)} />)}
+                  </div>
+                  {!analytics ? <div className="flex justify-center py-6"><Spinner size={22} /></div> : (
+                    <>
+                      <div className="flex items-center justify-between mt-2 mb-1">
+                        <p className="text-white text-xs font-semibold">Average per day</p>
+                        <button onClick={exportCsv} className="px-2 py-1 rounded-lg bg-teal/10 border border-teal/20 text-teal text-[10px] flex items-center gap-1"><Download size={10} /> CSV</button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {[['Calories', analytics.averageCalories, 'kcal'], ['Protein', analytics.averageProteinG, 'g'], ['Carbs', analytics.averageCarbsG, 'g'], ['Fat', analytics.averageFatG, 'g'], ['Fiber', analytics.averageFiberG, 'g'], ['Consistency', analytics.consistencyScore, '%']].map(([label, val, unit]) => (
+                          <div key={label} className="text-center">
+                            <p className="text-teal tab-num text-lg font-bold">{fmt(val, unit === '%' ? 0 : 1)}</p>
+                            <p className="text-muted text-[10px]">{label} ({unit})</p>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="text-muted text-[10px] mt-2">{analytics.startDate} → {analytics.endDate}</p>
+                      <p className="text-white text-xs font-semibold mt-3 mb-1">Daily calories</p>
+                      <div className="overflow-x-auto no-scrollbar -mx-1 px-1">
+                        <div className="flex items-end gap-1 h-24" style={{ minWidth: `${Math.min(60, (analytics.dailyBreakdown || []).length) * 7}px` }}>
+                          {(analytics.dailyBreakdown || []).slice(-60).map(d => {
+                            const max = Math.max(calTarget, ...analytics.dailyBreakdown.map(x => x.calories || 0), 1);
+                            const h = Math.max(2, Math.round(((d.calories || 0) / max) * 100));
+                            return <div key={d.date} title={`${d.date}: ${fmt(d.calories)} kcal`} className={`w-1.5 shrink-0 rounded-t ${d.calories > calTarget ? 'bg-orange-400' : 'bg-teal/70'}`} style={{ height: `${h}%` }} />;
+                          })}
+                        </div>
+                      </div>
+                      <p className="text-muted text-[10px] mt-1">Orange = target se upar · graph side me scroll hota hai</p>
+                    </>
+                  )}
+                </>
+              )}
+            </GlassCard>
+          </>
+        )
       )}
 
       {tab === 'scan' && (
@@ -1020,7 +1301,7 @@ export default function DietPage() {
               onChange={e => setScanNote(e.target.value)}
               placeholder="Optional note: '2 chapati, extra oil'"
               className="w-full mt-2 px-3 py-2 rounded-lg text-white text-xs outline-none"
-              style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+              style={inputStyle}
             />
           </GlassCard>
 
@@ -1067,7 +1348,7 @@ export default function DietPage() {
                         min="1"
                         onChange={e => setScanItems(list => list.map((x, idx) => idx === i ? { ...x, grams: Number(e.target.value) || 0 } : x))}
                         className="w-20 px-2 py-1 rounded-lg text-white text-xs text-center outline-none"
-                        style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+                        style={inputStyle}
                       />
                       <span className="text-muted text-[10px]">g</span>
                       {[50, 100, 150, 200].map(g => (
@@ -1084,7 +1365,7 @@ export default function DietPage() {
                   value={scanCategory}
                   onChange={e => setScanCategory(e.target.value)}
                   className="flex-1 px-2 py-1.5 rounded-lg text-white text-xs outline-none"
-                  style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+                  style={inputStyle}
                 >
                   {categories.map(c => <option key={c.id} value={c.name} style={{ background: '#0b1220' }}>{c.name}</option>)}
                 </select>
@@ -1092,206 +1373,342 @@ export default function DietPage() {
 
               <div className="flex gap-2 mt-2">
                 <TealButton onClick={confirmScan} disabled={busy || !scanTotals.items} className="flex-1 text-xs py-2"><Check size={12} /> Save {scanTotals.items || ''} to diary</TealButton>
-                <GhostButton onClick={() => { setScan(null); setScanItems([]); setScanPreview(''); }} className="text-xs py-2 px-3">Discard</GhostButton>
+                <GhostButton onClick={() => { setScan(null); setScanItems([]); setScanPreview(''); setScanPhotoData(''); }} className="text-xs py-2 px-3">Discard</GhostButton>
               </div>
             </GlassCard>
           )}
         </>
       )}
 
-      {/* Add food sheet */}
-      {addFor && sheet({
-        onClose: () => setAddFor(null),
-        body: (
-          <>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-white font-bold">Add food</p>
-                <p className="text-muted text-[11px]">{titleCase(addFor)} · {dateLabel(date)}</p>
-              </div>
-              <button onClick={() => setAddFor(null)} aria-label="Close" className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><X size={13} className="text-muted" /></button>
-            </div>
-
-            <div className="flex gap-2">
-              {[['search', 'Search'], ['quick', 'Quick macros'], ['custom', 'New food']].map(([k, l]) => (
-                <Chip key={k} label={l} active={addTab === k} onClick={() => setAddTab(k)} />
-              ))}
-            </div>
-
-            <button
-              onClick={() => openScanFor(addFor)}
-              className="w-full px-3 py-2 rounded-xl border border-teal/25 bg-teal/10 text-teal text-xs font-semibold flex items-center justify-center gap-2"
-            >
-              <Camera size={13} /> Photo se add karo · AI meal scan
-            </button>
-
-            {addTab === 'search' && (
-              <>
-                <div className="flex gap-2">
-                  <input
-                    value={query}
-                    onChange={e => setQuery(e.target.value)}
-                    onKeyDown={e => e.key === 'Enter' && searchFoods(query)}
-                    placeholder="dal, roti, paneer, leg press…"
-                    className="flex-1 px-3 py-2 rounded-xl text-white text-sm outline-none"
-                    style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
-                  />
-                  <TealButton onClick={() => searchFoods(query)} disabled={searching} className="px-3">{searching ? <Spinner size={12} /> : <Search size={14} />}</TealButton>
+      {/* Today slot detail sheet: foods + photo + time + totals + add */}
+      {slotOpen && sheet({
+        onClose: () => setSlotOpen(null),
+        body: (() => {
+          const items = byCategory.get(slotOpen.name.toLowerCase()) || [];
+          return (
+            <>
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-white font-bold">{titleCase(slotOpen.name)}</p>
+                  <p className="text-muted text-[11px]">{dateLabel(date)}{slotOpen.timeLabel ? ` · ${slotOpen.timeLabel}` : ''}</p>
                 </div>
+                <button onClick={() => setSlotOpen(null)} aria-label="Close" className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><X size={13} className="text-muted" /></button>
+              </div>
 
-                {pick ? (
-                  <div className="p-3 rounded-xl border border-teal/25 bg-teal/5 space-y-2">
-                    <p className="text-white text-sm font-semibold">{pick.name}</p>
-                    <p className="text-muted text-[11px]">{fmt(pick.calories)} kcal / 100 g · P {fmt(pick.proteinG, 1)} C {fmt(pick.carbsG, 1)} F {fmt(pick.fatG, 1)} · serving {fmt(pick.servingGrams)} g</p>
-                    <div className="flex gap-2">
-                      {[['g', 'Grams'], ['serving', pick.defaultUnit || 'serving']].map(([m, l]) => (
-                        <Chip key={m} label={l} active={amount.mode === m} onClick={() => setAmount({ mode: m, value: m === 'g' ? 100 : 1 })} />
-                      ))}
-                    </div>
-                    <input
-                      type="number"
-                      value={amount.value}
-                      min="1"
-                      onChange={e => setAmount(a => ({ ...a, value: e.target.value }))}
-                      className="w-full px-3 py-2 rounded-lg text-white text-sm text-center outline-none"
-                      style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
-                    />
-                    <p className="text-teal text-xs text-center">
-                      {fmt(Number(pick.calories) * gramsFor(pick) / 100)} kcal · P {fmt(Number(pick.proteinG) * gramsFor(pick) / 100, 1)} C {fmt(Number(pick.carbsG) * gramsFor(pick) / 100, 1)} F {fmt(Number(pick.fatG) * gramsFor(pick) / 100, 1)}
-                    </p>
-                    <div className="flex gap-2">
-                      <TealButton onClick={logPickedFood} disabled={busy} className="flex-1 text-xs py-2">Add</TealButton>
-                      <GhostButton onClick={() => setPick(null)} className="text-xs py-2 px-3">Back</GhostButton>
-                    </div>
+              <SlotTotals items={items} />
+
+              <button
+                onClick={() => { setSlotOpen(null); openAdd({ date, category: slotOpen.name }); }}
+                className="w-full px-3 py-2 rounded-xl border border-teal/25 bg-teal/10 text-teal text-xs font-semibold flex items-center justify-center gap-2"
+              >
+                <Plus size={14} /> Add food (calories, protein, photo)
+              </button>
+
+              <div>
+                {items.length === 0 && <p className="text-muted text-[11px] py-2">Is slot me koi food nahi hai. Upar "Add food" se daalo — naam, calories, protein, photo optional.</p>}
+                {items.map(e => <EntryRow key={e.id} e={e} onDelete={removeEntry} busy={busy} />)}
+              </div>
+
+              <div className="flex gap-2">
+                <GhostButton onClick={() => copyMeal(slotOpen.name)} className="flex-1 text-[10px] py-1.5 px-2 flex items-center justify-center gap-1"><Copy size={10} /> Copy</GhostButton>
+                <GhostButton onClick={() => saveFavoriteMeal(slotOpen.name)} className="flex-1 text-[10px] py-1.5 px-2 text-center">Save template</GhostButton>
+                <GhostButton onClick={() => deleteCategory(slotOpen)} className="flex-1 text-[10px] py-1.5 px-2 text-red-300/80 text-center">Delete slot</GhostButton>
+              </div>
+            </>
+          );
+        })(),
+      })}
+
+      {/* Add food sheet */}
+      {addCtx && sheet({
+        onClose: closeAdd,
+        body: (() => {
+          const ctxDate = addCtx.date;
+          const isTodayCtx = ctxDate === getLocalIstDateString();
+          return (
+            <>
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-white font-bold">Add food</p>
+                  <p className="text-muted text-[11px]">{titleCase(addCtx.category)} · {isTodayCtx ? dateLabel(ctxDate) : prettyDate(ctxDate)}</p>
+                </div>
+                <button onClick={closeAdd} aria-label="Close" className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><X size={13} className="text-muted" /></button>
+              </div>
+
+              <div className="flex gap-2 overflow-x-auto no-scrollbar">
+                {[['quick', 'Seedha likho'], ['search', 'Food search'], ['custom', 'Naya food']].map(([k, l]) => (
+                  <Chip key={k} label={l} active={addTab === k} onClick={() => setAddTab(k)} />
+                ))}
+              </div>
+
+              {isTodayCtx && (
+                <button
+                  onClick={() => openScanFor(addCtx.category, ctxDate)}
+                  className="w-full px-3 py-2 rounded-xl border border-teal/25 bg-teal/10 text-teal text-xs font-semibold flex items-center justify-center gap-2"
+                >
+                  <Camera size={13} /> Photo se add karo · AI meal scan
+                </button>
+              )}
+
+              {/* Optional photo (har food ke saath attach hota hai) */}
+              <div className="flex items-center gap-2">
+                <input
+                  ref={addCamRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  capture="environment"
+                  className="hidden"
+                  onChange={e => { const f = e.target.files?.[0]; if (f) handleAddPhoto(f); e.target.value = ''; }}
+                />
+                <input
+                  ref={addGalRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={e => { const f = e.target.files?.[0]; if (f) handleAddPhoto(f); e.target.value = ''; }}
+                />
+                {addPhoto ? (
+                  <>
+                    <img src={addPhoto} alt="Meal photo" className="w-11 h-11 rounded-lg object-cover border border-teal/30" />
+                    <span className="text-teal text-[11px] flex-1">Photo attached</span>
+                    <button onClick={() => setAddPhoto('')} aria-label="Remove photo" className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><X size={12} className="text-muted" /></button>
+                  </>
+                ) : (
+                  <>
+                    <button onClick={() => addCamRef.current?.click()} disabled={photoBusy} className="px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-white/80 text-[11px] flex items-center gap-1 disabled:opacity-50">
+                      <Camera size={12} /> Photo lo
+                    </button>
+                    <button onClick={() => addGalRef.current?.click()} disabled={photoBusy} className="px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-white/80 text-[11px] flex items-center gap-1 disabled:opacity-50">
+                      <ImageIcon size={12} /> Gallery
+                    </button>
+                    <span className="text-muted text-[10px]">{photoBusy ? 'Photo load ho rahi hai…' : 'Photo optional hai'}</span>
+                  </>
+                )}
+              </div>
+
+              {/* Time: auto real time, optional change */}
+              <div className="flex items-center gap-2">
+                <Clock size={13} className="text-muted shrink-0" />
+                <span className="text-muted text-[11px] shrink-0">Time</span>
+                <input
+                  type="time"
+                  value={addTime}
+                  onChange={e => setAddTime(e.target.value)}
+                  className="flex-1 px-2 py-1.5 rounded-lg text-white text-sm outline-none"
+                  style={inputStyle}
+                />
+                <span className="text-muted text-[10px] shrink-0">{addTime ? '' : 'Auto (abhi)'}</span>
+              </div>
+
+              {addTab === 'quick' && (
+                <div className="space-y-2">
+                  <input
+                    value={quick.name}
+                    onChange={e => setQuick({ ...quick, name: e.target.value })}
+                    placeholder="Food name (e.g. Oats, Banana, 2 roti)"
+                    className="w-full px-3 py-2 rounded-lg text-white text-sm outline-none"
+                    style={inputStyle}
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="text-muted text-[10px]">Calories (kcal)</span>
+                      <input
+                        type="number" inputMode="decimal" min="0"
+                        value={quick.calories}
+                        onChange={e => setQuick({ ...quick, calories: e.target.value })}
+                        placeholder="0"
+                        className="w-full px-2 py-2 rounded-lg text-white text-base text-center outline-none"
+                        style={inputStyle}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-muted text-[10px]">Protein (g)</span>
+                      <input
+                        type="number" inputMode="decimal" min="0"
+                        value={quick.proteinG}
+                        onChange={e => setQuick({ ...quick, proteinG: e.target.value })}
+                        placeholder="0"
+                        className="w-full px-2 py-2 rounded-lg text-white text-base text-center outline-none"
+                        style={inputStyle}
+                      />
+                    </label>
                   </div>
-                ) : foodEdit ? (
-                  <div className="p-3 rounded-xl border border-teal/25 bg-teal/5 space-y-2">
-                    <p className="text-white text-sm font-semibold">Edit custom food</p>
-                    <input
-                      value={foodEdit.name}
-                      onChange={e => setFoodEdit(f => ({ ...f, name: e.target.value }))}
-                      placeholder="Food name"
-                      className="w-full px-3 py-2 rounded-lg text-white text-sm outline-none"
-                      style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
-                    />
-                    <div className="grid grid-cols-2 gap-2">
-                      {[['defaultUnit', 'Serving unit'], ['servingGrams', 'Serving grams'], ['calories', 'Calories / serving'], ['proteinG', 'Protein g'], ['carbsG', 'Carbs g'], ['fatG', 'Fat g'], ['fiberG', 'Fiber g']].map(([k, l]) => (
+                  <details className="rounded-lg border border-white/10 p-2">
+                    <summary className="text-muted text-[11px] cursor-pointer">More (optional): carbs, fat, fiber</summary>
+                    <div className="grid grid-cols-3 gap-2 mt-2">
+                      {[['carbsG', 'Carbs g'], ['fatG', 'Fat g'], ['fiberG', 'Fiber g']].map(([k, l]) => (
                         <label key={k} className="block">
                           <span className="text-muted text-[10px]">{l}</span>
                           <input
-                            value={foodEdit[k] ?? ''}
-                            onChange={e => setFoodEdit(f => ({ ...f, [k]: e.target.value }))}
-                            className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none"
-                            style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+                            type="number" inputMode="decimal" min="0"
+                            value={quick[k]}
+                            onChange={e => setQuick({ ...quick, [k]: e.target.value })}
+                            className="w-full px-2 py-1.5 rounded-lg text-white text-sm text-center outline-none"
+                            style={inputStyle}
                           />
                         </label>
                       ))}
                     </div>
-                    <details className="rounded-lg border border-white/10 p-2">
-                      <summary className="text-muted text-[11px] cursor-pointer">Micronutrients (optional)</summary>
-                      <div className="grid grid-cols-2 gap-2 mt-2">
-                        {MICRO_INPUTS.map(([k, l]) => (
+                  </details>
+                  <p className="text-muted text-[10px]">Calories aur protein khud daalo — jo likhoge wahi save hoga. Time khali chhodne par abhi ka real time lag jayega.</p>
+                  <TealButton onClick={logQuick} disabled={busy} className="w-full text-sm py-2.5">
+                    Add to {titleCase(addCtx.category)}
+                  </TealButton>
+                </div>
+              )}
+
+              {addTab === 'search' && (
+                <>
+                  <div className="flex gap-2">
+                    <input
+                      value={query}
+                      onChange={e => setQuery(e.target.value)}
+                      onKeyDown={e => e.key === 'Enter' && searchFoods(query)}
+                      placeholder="dal, roti, paneer, oats…"
+                      className="flex-1 px-3 py-2 rounded-xl text-white text-sm outline-none"
+                      style={inputStyle}
+                    />
+                    <TealButton onClick={() => searchFoods(query)} disabled={searching} className="px-3">{searching ? <Spinner size={12} /> : <Search size={14} />}</TealButton>
+                  </div>
+
+                  {pick ? (
+                    <div className="p-3 rounded-xl border border-teal/25 bg-teal/5 space-y-2">
+                      <p className="text-white text-sm font-semibold">{pick.name}</p>
+                      <p className="text-muted text-[11px]">{fmt(pick.calories)} kcal / 100 g · P {fmt(pick.proteinG, 1)} C {fmt(pick.carbsG, 1)} F {fmt(pick.fatG, 1)} · serving {fmt(pick.servingGrams)} g</p>
+                      <div className="flex gap-2">
+                        {[['g', 'Grams'], ['serving', pick.defaultUnit || 'serving']].map(([m, l]) => (
+                          <Chip key={m} label={l} active={amount.mode === m} onClick={() => setAmount({ mode: m, value: m === 'g' ? 100 : 1 })} />
+                        ))}
+                      </div>
+                      <input
+                        type="number"
+                        value={amount.value}
+                        min="1"
+                        onChange={e => setAmount(a => ({ ...a, value: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg text-white text-sm text-center outline-none"
+                        style={inputStyle}
+                      />
+                      <p className="text-teal text-xs text-center">
+                        {fmt(Number(pick.calories) * gramsFor(pick) / 100)} kcal · P {fmt(Number(pick.proteinG) * gramsFor(pick) / 100, 1)} C {fmt(Number(pick.carbsG) * gramsFor(pick) / 100, 1)} F {fmt(Number(pick.fatG) * gramsFor(pick) / 100, 1)}
+                      </p>
+                      <div className="flex gap-2">
+                        <TealButton onClick={logPickedFood} disabled={busy} className="flex-1 text-xs py-2">Add</TealButton>
+                        <GhostButton onClick={() => setPick(null)} className="text-xs py-2 px-3">Back</GhostButton>
+                      </div>
+                    </div>
+                  ) : foodEdit ? (
+                    <div className="p-3 rounded-xl border border-teal/25 bg-teal/5 space-y-2">
+                      <p className="text-white text-sm font-semibold">Edit custom food</p>
+                      <input
+                        value={foodEdit.name}
+                        onChange={e => setFoodEdit(f => ({ ...f, name: e.target.value }))}
+                        placeholder="Food name"
+                        className="w-full px-3 py-2 rounded-lg text-white text-sm outline-none"
+                        style={inputStyle}
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        {[['defaultUnit', 'Serving unit'], ['servingGrams', 'Serving grams'], ['calories', 'Calories / serving'], ['proteinG', 'Protein g'], ['carbsG', 'Carbs g'], ['fatG', 'Fat g'], ['fiberG', 'Fiber g']].map(([k, l]) => (
                           <label key={k} className="block">
                             <span className="text-muted text-[10px]">{l}</span>
                             <input
-                              value={foodEdit.micros?.[k] ?? ''}
-                              onChange={e => setFoodEdit(f => ({ ...f, micros: { ...(f.micros || {}), [k]: e.target.value } }))}
+                              value={foodEdit[k] ?? ''}
+                              onChange={e => setFoodEdit(f => ({ ...f, [k]: e.target.value }))}
                               className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none"
-                              style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+                              style={inputStyle}
                             />
                           </label>
                         ))}
                       </div>
-                    </details>
-                    <div className="flex gap-2">
-                      <TealButton onClick={saveFoodEdit} disabled={busy} className="flex-1 text-xs py-2">Save changes</TealButton>
-                      <GhostButton onClick={() => setFoodEdit(null)} className="text-xs py-2 px-3">Cancel</GhostButton>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    {results.map(food => (
-                      <div key={food.id} className="flex items-center gap-1 p-2 rounded-lg bg-white/5">
-                        <button onClick={() => { setPick(food); setAmount({ mode: 'g', value: Number(food.servingGrams) || 100 }); }} className="flex-1 flex items-center gap-2 text-left min-w-0">
-                          <div className="flex-1 min-w-0">
-                            <p className="text-white text-xs font-semibold truncate">{food.name}{food.isCustom ? ' · custom' : ''}</p>
-                            <p className="text-muted text-[10px]">{fmt(food.calories)} kcal/100g · P {fmt(food.proteinG, 1)} · {food.preparationType.toLowerCase()}</p>
-                          </div>
-                          <Plus size={12} className="text-teal shrink-0" />
-                        </button>
-                        {food.isCustom && (
-                          <>
-                            <button
-                              onClick={() => setFoodEdit({ id: food.id, name: food.name, defaultUnit: food.defaultUnit || 'g', servingGrams: food.servingGrams, calories: food.calories, proteinG: food.proteinG, carbsG: food.carbsG, fatG: food.fatG, fiberG: food.fiberG, micros: food.micros || {} })}
-                              aria-label={`Edit ${food.name}`}
-                              className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center shrink-0"
-                            ><Pencil size={11} className="text-muted" /></button>
-                            <button
-                              onClick={() => deleteFood(food)}
-                              aria-label={`Delete ${food.name}`}
-                              className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center shrink-0"
-                            ><Trash2 size={11} className="text-red-300/80" /></button>
-                          </>
-                        )}
+                      <details className="rounded-lg border border-white/10 p-2">
+                        <summary className="text-muted text-[11px] cursor-pointer">Micronutrients (optional)</summary>
+                        <div className="grid grid-cols-2 gap-2 mt-2">
+                          {MICRO_INPUTS.map(([k, l]) => (
+                            <label key={k} className="block">
+                              <span className="text-muted text-[10px]">{l}</span>
+                              <input
+                                value={foodEdit.micros?.[k] ?? ''}
+                                onChange={e => setFoodEdit(f => ({ ...f, micros: { ...(f.micros || {}), [k]: e.target.value } }))}
+                                className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none"
+                                style={inputStyle}
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      </details>
+                      <div className="flex gap-2">
+                        <TealButton onClick={saveFoodEdit} disabled={busy} className="flex-1 text-xs py-2">Save changes</TealButton>
+                        <GhostButton onClick={() => setFoodEdit(null)} className="text-xs py-2 px-3">Cancel</GhostButton>
                       </div>
-                    ))}
-                    {results.length === 0 && <p className="text-muted text-xs py-3 text-center">Search karo (e.g. "dal", "chicken") ya naya food banao.</p>}
-                  </div>
-                )}
-              </>
-            )}
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {results.map(food => (
+                        <div key={food.id} className="flex items-center gap-1 p-2 rounded-lg bg-white/5">
+                          <button onClick={() => { setPick(food); setAmount({ mode: 'g', value: Number(food.servingGrams) || 100 }); }} className="flex-1 flex items-center gap-2 text-left min-w-0">
+                            <div className="flex-1 min-w-0">
+                              <p className="text-white text-xs font-semibold truncate">{food.name}{food.isCustom ? ' · custom' : ''}</p>
+                              <p className="text-muted text-[10px]">{fmt(food.calories)} kcal/100g · P {fmt(food.proteinG, 1)} · {food.preparationType.toLowerCase()}</p>
+                            </div>
+                            <Plus size={12} className="text-teal shrink-0" />
+                          </button>
+                          {food.isCustom && (
+                            <>
+                              <button
+                                onClick={() => setFoodEdit({ id: food.id, name: food.name, defaultUnit: food.defaultUnit || 'g', servingGrams: food.servingGrams, calories: food.calories, proteinG: food.proteinG, carbsG: food.carbsG, fatG: food.fatG, fiberG: food.fiberG, micros: food.micros || {} })}
+                                aria-label={`Edit ${food.name}`}
+                                className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center shrink-0"
+                              ><Pencil size={11} className="text-muted" /></button>
+                              <button
+                                onClick={() => deleteFood(food)}
+                                aria-label={`Delete ${food.name}`}
+                                className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center shrink-0"
+                              ><Trash2 size={11} className="text-red-300/80" /></button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                      {results.length === 0 && <p className="text-muted text-xs py-3 text-center">Search karo (e.g. "dal", "chicken") ya "Seedha likho" me khud calories/protein daalo.</p>}
+                    </div>
+                  )}
+                </>
+              )}
 
-            {addTab === 'quick' && (
-              <div className="space-y-2">
-                <p className="text-muted text-[11px]">Jab exact food na mile — seedha calories/macros daalo.</p>
-                <input value={quick.name} onChange={e => setQuick({ ...quick, name: e.target.value })} placeholder="Food name" className="w-full px-3 py-2 rounded-lg text-white text-sm outline-none" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }} />
-                <div className="grid grid-cols-3 gap-2">
-                  {[['calories', 'Calories'], ['proteinG', 'Protein'], ['carbsG', 'Carbs'], ['fatG', 'Fat'], ['fiberG', 'Fiber']].map(([k, l]) => (
-                    <label key={k} className="block">
-                      <span className="text-muted text-[10px]">{l}</span>
-                      <input type="number" value={quick[k]} onChange={e => setQuick({ ...quick, [k]: e.target.value })} className="w-full px-2 py-1.5 rounded-lg text-white text-sm text-center outline-none" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }} />
-                    </label>
-                  ))}
-                </div>
-                <TealButton onClick={logQuick} disabled={busy} className="w-full text-xs py-2">Add quick entry</TealButton>
-              </div>
-            )}
-
-            {addTab === 'custom' && (
-              <div className="space-y-2">
-                <input value={custom.name} onChange={e => setCustom({ ...custom, name: e.target.value })} placeholder="Food name (e.g. Ghar ka paneer sabzi)" className="w-full px-3 py-2 rounded-lg text-white text-sm outline-none" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }} />
-                <div className="grid grid-cols-2 gap-2">
-                  {[['defaultUnit', 'Serving unit'], ['servingGrams', 'Serving grams'], ['calories', 'Calories / serving'], ['proteinG', 'Protein g'], ['carbsG', 'Carbs g'], ['fatG', 'Fat g'], ['fiberG', 'Fiber g']].map(([k, l]) => (
-                    <label key={k} className="block">
-                      <span className="text-muted text-[10px]">{l}</span>
-                      <input value={custom[k]} onChange={e => setCustom({ ...custom, [k]: e.target.value })} className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }} />
-                    </label>
-                  ))}
-                </div>
-                <details className="rounded-lg border border-white/10 p-2">
-                  <summary className="text-muted text-[11px] cursor-pointer">Micronutrients (optional)</summary>
-                  <div className="grid grid-cols-2 gap-2 mt-2">
-                    {MICRO_INPUTS.map(([k, l]) => (
+              {addTab === 'custom' && (
+                <div className="space-y-2">
+                  <input value={custom.name} onChange={e => setCustom({ ...custom, name: e.target.value })} placeholder="Food name (e.g. Ghar ka paneer sabzi)" className="w-full px-3 py-2 rounded-lg text-white text-sm outline-none" style={inputStyle} />
+                  <div className="grid grid-cols-2 gap-2">
+                    {[['defaultUnit', 'Serving unit'], ['servingGrams', 'Serving grams'], ['calories', 'Calories / serving'], ['proteinG', 'Protein g'], ['carbsG', 'Carbs g'], ['fatG', 'Fat g'], ['fiberG', 'Fiber g']].map(([k, l]) => (
                       <label key={k} className="block">
                         <span className="text-muted text-[10px]">{l}</span>
-                        <input
-                          value={custom.micros?.[k] || ''}
-                          onChange={e => setCustom({ ...custom, micros: { ...custom.micros, [k]: e.target.value } })}
-                          className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none"
-                          style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
-                        />
+                        <input value={custom[k]} onChange={e => setCustom({ ...custom, [k]: e.target.value })} className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none" style={inputStyle} />
                       </label>
                     ))}
                   </div>
-                </details>
-                <div className="flex gap-2">
-                  <TealButton onClick={() => saveCustomFood(true)} disabled={busy} className="flex-1 text-xs py-2">Save & add now</TealButton>
-                  <GhostButton onClick={() => saveCustomFood(false)} className="text-xs py-2 px-3">Save only</GhostButton>
+                  <details className="rounded-lg border border-white/10 p-2">
+                    <summary className="text-muted text-[11px] cursor-pointer">Micronutrients (optional)</summary>
+                    <div className="grid grid-cols-2 gap-2 mt-2">
+                      {MICRO_INPUTS.map(([k, l]) => (
+                        <label key={k} className="block">
+                          <span className="text-muted text-[10px]">{l}</span>
+                          <input
+                            value={custom.micros?.[k] || ''}
+                            onChange={e => setCustom({ ...custom, micros: { ...custom.micros, [k]: e.target.value } })}
+                            className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none"
+                            style={inputStyle}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </details>
+                  <div className="flex gap-2">
+                    <TealButton onClick={() => saveCustomFood(true)} disabled={busy} className="flex-1 text-xs py-2">Save & add now</TealButton>
+                    <GhostButton onClick={() => saveCustomFood(false)} className="text-xs py-2 px-3">Save only</GhostButton>
+                  </div>
                 </div>
-              </div>
-            )}
-          </>
-        ),
+              )}
+            </>
+          );
+        })(),
       })}
 
       {/* In-app prompt / confirm (Android WebView me window.prompt/confirm reliable nahi hote) */}
@@ -1309,7 +1726,7 @@ export default function DietPage() {
                   value={dialog.value || ''}
                   onChange={e => setDialog(d => ({ ...d, value: e.target.value }))}
                   className="w-full px-3 py-2 rounded-lg text-white text-sm outline-none"
-                  style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+                  style={inputStyle}
                 />
               </>
             )}
@@ -1326,18 +1743,34 @@ export default function DietPage() {
         ),
       })}
 
-      {/* Meal categories manager */}
+      {/* Meal slots manager (Morning / Afternoon / Evening / Dinner + custom) */}
       {categoriesOpen && sheet({
         onClose: () => setCategoriesOpen(false),
         body: (
           <>
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-white font-bold">Meal categories</p>
-                <p className="text-muted text-[11px]">Apne meals banao, rename/reorder/delete karo</p>
+                <p className="text-white font-bold">Meal slots</p>
+                <p className="text-muted text-[11px]">Morning, Afternoon, Evening, Dinner — apne slots banao, rename/delete karo</p>
               </div>
               <button onClick={() => setCategoriesOpen(false)} aria-label="Close" className="w-7 h-7 rounded-full bg-white/5 border border-white/10 flex items-center justify-center"><X size={13} className="text-muted" /></button>
             </div>
+
+            {missingSuggested.length > 0 && (
+              <div className="p-2 rounded-lg border border-dashed border-teal/30 space-y-1.5">
+                <p className="text-teal text-[11px] font-semibold">Ek tap me add karo</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {missingSuggested.map(([name, time]) => (
+                    <button
+                      key={name}
+                      onClick={() => addSuggestedSlot(name, time)}
+                      disabled={busy}
+                      className="px-2.5 py-1 rounded-lg bg-teal/10 border border-teal/25 text-teal text-[11px] disabled:opacity-50"
+                    >+ {name}</button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1">
               {categories.map((cat, idx) => (
@@ -1355,11 +1788,11 @@ export default function DietPage() {
             </div>
 
             <div className="p-2 rounded-lg border border-dashed border-teal/30 space-y-2">
-              <p className="text-teal text-[11px] font-semibold">{catEditor?.id ? 'Edit category' : 'New category'}</p>
-              <input value={catEditor?.name || ''} onChange={e => setCatEditor({ ...(catEditor || {}), name: e.target.value })} placeholder="Name (e.g. Office Snacks)" className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }} />
-              <input value={catEditor?.timeLabel || ''} onChange={e => setCatEditor({ ...(catEditor || {}), timeLabel: e.target.value })} placeholder="Time (e.g. 16:30)" className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none" style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }} />
+              <p className="text-teal text-[11px] font-semibold">{catEditor?.id ? 'Edit slot' : 'Naya slot (apni category)'}</p>
+              <input value={catEditor?.name || ''} onChange={e => setCatEditor({ ...(catEditor || {}), name: e.target.value })} placeholder="Name (e.g. Pre-Workout, Office Snacks)" className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none" style={inputStyle} />
+              <input value={catEditor?.timeLabel || ''} onChange={e => setCatEditor({ ...(catEditor || {}), timeLabel: e.target.value })} placeholder="Time (e.g. 16:30) — optional" className="w-full px-2 py-1.5 rounded-lg text-white text-sm outline-none" style={inputStyle} />
               <div className="flex gap-2">
-                <TealButton onClick={saveCategory} disabled={busy} className="flex-1 text-xs py-2">{catEditor?.id ? 'Update' : 'Add category'}</TealButton>
+                <TealButton onClick={saveCategory} disabled={busy} className="flex-1 text-xs py-2">{catEditor?.id ? 'Update' : 'Add slot'}</TealButton>
                 {catEditor?.id && <GhostButton onClick={() => setCatEditor(null)} className="text-xs py-2 px-3">Cancel</GhostButton>}
               </div>
             </div>
@@ -1389,7 +1822,7 @@ export default function DietPage() {
                     value={targetDraft[k] ?? ''}
                     onChange={e => setTargetDraft({ ...targetDraft, [k]: e.target.value })}
                     className="w-full px-2 py-1.5 rounded-lg text-white text-sm text-center outline-none"
-                    style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+                    style={inputStyle}
                   />
                 </label>
               ))}
@@ -1405,7 +1838,7 @@ export default function DietPage() {
                       value={targetDraft.micros?.[k] ?? ''}
                       onChange={e => setTargetDraft({ ...targetDraft, micros: { ...(targetDraft.micros || {}), [k]: e.target.value } })}
                       className="w-full px-2 py-1.5 rounded-lg text-white text-sm text-center outline-none"
-                      style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}
+                      style={inputStyle}
                     />
                   </label>
                 ))}

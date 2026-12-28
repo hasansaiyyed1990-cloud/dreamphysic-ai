@@ -76,6 +76,7 @@ import java.util.Set;
         if(i.targetDistanceKm()==null&&i.targetPaceMinPerKm()==null&&i.targetTimeSeconds()==null)throw new IllegalArgumentException("Provide a distance, pace, or time target");
         var g=goals.findByUserEmailAndGoalNameIgnoreCase(email,i.goalName()).orElseGet(()->new CardioGoal(email,i));
         g.update(i);
+        g = goals.save(g);
         return goalDto(g);
     }
 
