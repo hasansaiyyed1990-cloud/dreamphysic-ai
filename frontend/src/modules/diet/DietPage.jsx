@@ -839,8 +839,6 @@ export default function DietPage() {
     URL.revokeObjectURL(url);
   }
 
-  if (loading) return <div className="flex items-center justify-center min-h-[80vh]"><Spinner size={36} /></div>;
-
   // Sheets ko body me portal karo: page root par animate-fade-in ka transform hai, jo
   // position:fixed ko page ke andar bound kar deta tha aur sheet bottom nav ke neeche chhup jaati thi.
   // z-[70]: fixed bottom nav (z-50) ke upar. max-h dvh + safe-area padding: keyboard ke saath scroll ho kar sab fields milte hain.
@@ -865,6 +863,9 @@ export default function DietPage() {
   }, [categories, histDay]);
 
   const missingSuggested = SUGGESTED_SLOTS.filter(([name]) => !categories.some(c => c.name.toLowerCase() === name.toLowerCase()));
+
+  // Ye return sab hooks ke baad hona chahiye, warna React error #310 aata hai.
+  if (loading) return <div className="flex items-center justify-center min-h-[80vh]"><Spinner size={36} /></div>;
 
   return (
     <div className="px-4 pt-5 space-y-4 animate-fade-in pb-8">

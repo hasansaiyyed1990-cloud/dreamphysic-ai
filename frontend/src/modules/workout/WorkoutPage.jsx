@@ -706,7 +706,8 @@ export default function WorkoutPage() {
     try {
       const [sess, lib, custom, routine, pr, sectionResult] = await Promise.allSettled([
         api('/workouts', { signal: controller.signal }),
-        api('/workouts/library', { signal: controller.signal }),
+        // Library 1.7 MB ka hai; slow network/cold start par timeout badha rakha hai.
+        api('/workouts/library', { signal: controller.signal, timeoutMs: 60000 }),
         api('/workouts/custom-exercises', { signal: controller.signal }),
         api('/workouts/routines', { signal: controller.signal }),
         api('/workouts/records', { signal: controller.signal }),
@@ -719,8 +720,8 @@ export default function WorkoutPage() {
       if (routine.status === 'fulfilled') setSavedRoutines(Array.isArray(routine.value) ? routine.value : []);
       if (pr.status === 'fulfilled') setRecords(Array.isArray(pr.value) ? pr.value : []);
       if (sectionResult.status === 'fulfilled') setSections(Array.isArray(sectionResult.value) ? sectionResult.value : []);
-      const failure = [sess, lib].find(r => r.status === 'rejected');
-      if (failure) setError(failure.reason?.message || 'Could not load workout data');
+      // Library fail ho to bhi page chalta rahe (built-in exercises available hain).
+      if (sess.status === 'rejected') setError(sess.reason?.message || 'Could not load workout data');
     } catch (e) {
       if (e.name !== 'AbortError') setError(e.message);
     } finally {
